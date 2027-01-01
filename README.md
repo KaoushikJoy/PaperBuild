@@ -228,7 +228,7 @@ Signed-in project metadata, source files, each project's share settings, account
 
 If Supabase rejects a local project because its ID is already owned by another account, re-running the schema cannot transfer that row. The Projects page marks the blocked local project; export it as ZIP and import it as a new project to upload a separate copy. New projects use full UUIDs to reduce ID collisions.
 
-Users can permanently delete a Supabase account from **Settings -> Profile**. Before deleting the user, the endpoint requires Google to confirm revocation of the saved Drive refresh-token grant; if revocation fails, deletion is cancelled so the connection can be retried. The Supabase Auth deletion then cascades its cloud project, file, and Drive connection rows. Matching cached cloud projects are removed from the current browser. Offline-only local projects and Drive files themselves are not deleted.
+Users can permanently delete a Supabase account from **Settings -> Profile**. Before deleting the user, the endpoint requires Google to confirm revocation of the saved Drive refresh-token grant; if revocation fails, deletion is cancelled so the connection can be retried. Deleting the Supabase Auth user cascades its `projects`, `project_files`, `project_shares`, `drive_oauth_connections`, and `drive_oauth_states` rows; public share snapshots are also removed for owned cloud projects. Cached project files remain in the current browser as local-only copies, while their Supabase ownership and share metadata are detached. Google Drive files themselves are not deleted, although PaperBuild's saved Drive grant is revoked. A separate Firebase identity is not deleted.
 
 ### Google Drive Sync
 

@@ -476,12 +476,12 @@ export function SettingsModal() {
               Permanently delete your account?
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-[#D4D4D8]">
-              This deletes your Supabase login, cloud projects and share links. Cached copies of those cloud projects
-              on this browser are removed too. This cannot be undone.
+              This deletes your Supabase login, cloud projects and share links. Project files cached in this browser
+              remain as local-only copies. This cannot be undone.
             </p>
             <p className="mt-2 text-xs leading-relaxed text-[#A1A1AA]">
-                PaperBuild must confirm revocation of its saved Google Drive access before deletion can finish. Drive files
-                and offline-only projects are not deleted; a separate Firebase identity is not deleted.
+                PaperBuild must confirm revocation of its saved Google Drive access before deletion can finish. Drive
+                files and offline-only projects are not deleted. A separate Firebase identity is not deleted.
             </p>
             <label className="mt-5 block text-xs text-[#A1A1AA]">
               Type <span className="font-mono font-semibold text-[#FAFAFA]">DELETE</span> to confirm

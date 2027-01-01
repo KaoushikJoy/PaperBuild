@@ -529,10 +529,41 @@ export const useIdeStore = create<IdeState>((set, get) => ({
   },
 
   deleteAccount: async () => {
+    const deletedUserId = get().supabaseUser?.id;
     const { projectIds, driveRevoked } = await deleteSupabaseAccount();
     const deletedIds = new Set(projectIds);
-    const localCleanup = await Promise.allSettled(projectIds.map((projectId) => vfs.deleteProject(projectId)));
-    const failedCleanupCount = localCleanup.filter((result) => result.status === 'rejected').length;
+    let cachedProjects = get().projects;
+    let cacheReadFailed = false;
+    try {
+      cachedProjects = await vfs.listProjects();
+    } catch (error) {
+      cacheReadFailed = true;
+      console.error('Could not reload local project metadata after account deletion:', error);
+    }
+
+    const detachedProjects = cachedProjects.map((project) => {
+      const belongsToDeletedAccount =
+        deletedIds.has(project.id) ||
+        (Boolean(deletedUserId) && project.ownerId === deletedUserId) ||
+        project.shareRole === 'editor' ||
+        project.shareRole === 'viewer';
+      if (!belongsToDeletedAccount) return project;
+
+      return {
+        ...project,
+        ownerId: undefined,
+        ownerEmail: undefined,
+        ownerName: undefined,
+        shareRole: undefined,
+        shareEnabled: false,
+        shareToken: undefined,
+        shareManageSecret: undefined,
+        cloudSyncIssue: undefined,
+      };
+    });
+    const projectsToPersist = detachedProjects.filter((project, index) => project !== cachedProjects[index]);
+    const metadataPersistence = await Promise.allSettled(projectsToPersist.map((project) => vfs.saveProject(project)));
+    const failedMetadataCount = metadataPersistence.filter((result) => result.status === 'rejected').length;
     await get().signOutUser();
     const deletionNotices: string[] = [];
     if (!driveRevoked) {
@@ -540,39 +571,27 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         'Google could not confirm Drive authorization revocation. Remove PaperBuild from your Google Account permissions.'
       );
     }
-    if (failedCleanupCount > 0) {
+    if (cacheReadFailed) {
+      deletionNotices.push('Your browser-local project files were preserved, but their account metadata could not be refreshed.');
+    }
+    if (failedMetadataCount > 0) {
       deletionNotices.push(
-        `${failedCleanupCount} local project cache item(s) could not be removed from this browser.`
+        `${failedMetadataCount} local project metadata record(s) could not be detached from the deleted account. Your project files were preserved.`
       );
     }
 
     set((state) => {
-      const activeProjectDeleted = Boolean(state.activeProject && deletedIds.has(state.activeProject.id));
-      const projectFileCounts = { ...state.projectFileCounts };
-      for (const projectId of deletedIds) {
-        delete projectFileCounts[projectId];
-      }
+      const detachedById = new Map(detachedProjects.map((project) => [project.id, project]));
+      const activeProject = state.activeProject
+        ? detachedById.get(state.activeProject.id) ?? state.activeProject
+        : null;
 
       return {
-        projects: state.projects.filter((project) => !deletedIds.has(project.id)),
-        projectFileCounts,
-        activeProject: activeProjectDeleted ? null : state.activeProject,
-        currentPage: activeProjectDeleted ? 'projects' : state.currentPage,
-        entries: activeProjectDeleted ? [] : state.entries,
-        openTabs: activeProjectDeleted ? [] : state.openTabs,
-        activeTabPath: activeProjectDeleted ? null : state.activeTabPath,
-        dirtyPaths: activeProjectDeleted ? {} : state.dirtyPaths,
-        cursorJump: activeProjectDeleted ? null : state.cursorJump,
-        compileResult: activeProjectDeleted ? null : state.compileResult,
-        syncTexHighlight: activeProjectDeleted ? null : state.syncTexHighlight,
-        showLogDrawer: activeProjectDeleted ? false : state.showLogDrawer,
-        gitStatuses: activeProjectDeleted ? [] : state.gitStatuses,
-        gitCommits: activeProjectDeleted ? [] : state.gitCommits,
-        gitUnifiedDiff: activeProjectDeleted ? '' : state.gitUnifiedDiff,
+        projects: detachedProjects,
+        activeProject,
         agentMessages: [],
         changeSets: [],
         confirmModal: null,
-        diffPreview: activeProjectDeleted ? null : state.diffPreview,
         shareModalProjectId: null,
         showSettings: false,
         accessToken: null,
