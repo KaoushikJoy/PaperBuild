@@ -16,7 +16,13 @@ import {
   updateSupabaseDefaultTexEngine,
   type SupabaseUser,
 } from '../db/supabaseAuth.ts';
-import { clearAccessToken, getAccessToken, logout } from '../drive/authClient.ts';
+import { logout } from '../drive/authClient.ts';
+import {
+  clearAccessToken,
+  disconnectDriveConnection,
+  getDriveConnectionStatus,
+  getAccessToken,
+} from '../drive/driveConnection.ts';
 import { DriveAuthError } from '../drive/driveClient.ts';
 import { loadSyncIndex, syncProjectWithDrive } from '../drive/syncEngine.ts';
 import {
@@ -57,9 +63,7 @@ import { base64ToUint8, uint8ToBase64, vfs, VfsEntry } from '../vfs/vfs.ts';
 type AuthView =
   | 'signin'
   | 'signup'
-  | 'verify-signup'
   | 'forgot'
-  | 'verify-recovery'
   | 'reset-password';
 
 type AppPage = 'projects' | 'editor';
@@ -91,6 +95,7 @@ interface IdeState {
   user: User | null;
   supabaseUser: SupabaseUser | null;
   accessToken: string | null;
+  driveConnected: boolean;
   authNotice: string | null;
 
   // Navigation & Projects
@@ -150,9 +155,8 @@ interface IdeState {
   // Actions
   setAuthChecking: (checking: boolean) => void;
   setAuthView: (view: AuthView) => void;
-  setSignedIn: (user: User, token: string, supaUser?: SupabaseUser | null) => Promise<void>;
-  setDriveSignedIn: (user: User, token: string) => Promise<void>;
   setSupabaseSignedIn: (supaUser: SupabaseUser) => Promise<void>;
+  disconnectDrive: () => Promise<boolean>;
   setPasswordRecoveryMode: () => void;
   setSignedOut: () => void;
   enterOfflineWorkspace: () => Promise<void>;
@@ -329,6 +333,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
   user: null,
   supabaseUser: null,
   accessToken: null,
+  driveConnected: false,
   authNotice: null,
 
   currentPage: 'projects',
@@ -379,33 +384,6 @@ export const useIdeStore = create<IdeState>((set, get) => ({
 
   setAuthView: (view) => set({ authView: view }),
 
-  setSignedIn: async (user, token, supaUser) => {
-    set((s) => ({
-      isCheckingAuth: false,
-      needsAuth: false,
-      offlineMode: false,
-      user,
-      supabaseUser: supaUser !== undefined ? supaUser : s.supabaseUser,
-      accessToken: token,
-      authNotice: null,
-      syncState: 'IDLE',
-      syncMessage: 'Connected to Google Drive',
-    }));
-    await get().bootstrapWorkspace('projects');
-    void get().syncDriveNow();
-  },
-
-  setDriveSignedIn: async (user, token) => {
-    set({
-      user,
-      accessToken: token,
-      authNotice: null,
-      syncState: 'IDLE',
-      syncMessage: 'Connected to Google Drive',
-    });
-    await get().syncDriveNow();
-  },
-
   setSupabaseSignedIn: async (supaUser) => {
     const state = get();
     if (state.supabaseUser?.id === supaUser.id && !state.needsAuth && !state.isCheckingAuth) {
@@ -432,7 +410,52 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         syncState: 'ERROR',
         syncMessage: 'Supabase cloud load failed',
       });
+      return;
     }
+
+    try {
+      const driveToken = await getAccessToken();
+      set({
+        accessToken: driveToken,
+        driveConnected: Boolean(driveToken),
+        syncState: driveToken ? 'IDLE' : 'OFFLINE',
+        syncMessage: driveToken ? 'Connected to Google Drive' : 'Supabase DB connected',
+      });
+      if (driveToken && get().activeProject) {
+        await get().syncDriveNow();
+      }
+    } catch (err) {
+      let driveConnected = false;
+      let statusError: unknown = null;
+      try {
+        driveConnected = await getDriveConnectionStatus();
+      } catch (error) {
+        statusError = error;
+      }
+      set({
+        accessToken: null,
+        driveConnected,
+        syncState: 'ERROR',
+        syncMessage:
+          statusError instanceof Error
+            ? statusError.message
+            : err instanceof Error
+              ? err.message
+              : 'Could not restore Google Drive connection.',
+      });
+    }
+  },
+
+  disconnectDrive: async () => {
+    const result = await disconnectDriveConnection();
+    clearAccessToken();
+    set({
+      accessToken: null,
+      driveConnected: false,
+      syncState: 'OFFLINE',
+      syncMessage: 'Google Drive disconnected',
+    });
+    return result.googleRevoked;
   },
 
   setPasswordRecoveryMode: () => {
@@ -453,6 +476,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       user: null,
       supabaseUser: null,
       accessToken: null,
+      driveConnected: false,
       syncState: 'OFFLINE',
       syncMessage: 'Signed out',
     });
@@ -486,11 +510,22 @@ export const useIdeStore = create<IdeState>((set, get) => ({
   },
 
   deleteAccount: async () => {
-    const projectIds = await deleteSupabaseAccount();
+    const { projectIds, driveRevoked } = await deleteSupabaseAccount();
     const deletedIds = new Set(projectIds);
     const localCleanup = await Promise.allSettled(projectIds.map((projectId) => vfs.deleteProject(projectId)));
     const failedCleanupCount = localCleanup.filter((result) => result.status === 'rejected').length;
     await get().signOutUser();
+    const deletionNotices: string[] = [];
+    if (!driveRevoked) {
+      deletionNotices.push(
+        'Google could not confirm Drive authorization revocation. Remove PaperBuild from your Google Account permissions.'
+      );
+    }
+    if (failedCleanupCount > 0) {
+      deletionNotices.push(
+        `${failedCleanupCount} local project cache item(s) could not be removed from this browser.`
+      );
+    }
 
     set((state) => {
       const activeProjectDeleted = Boolean(state.activeProject && deletedIds.has(state.activeProject.id));
@@ -521,12 +556,11 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         diffPreview: activeProjectDeleted ? null : state.diffPreview,
         shareModalProjectId: null,
         showSettings: false,
+        accessToken: null,
+        driveConnected: false,
         syncState: 'OFFLINE',
         syncMessage: 'Account deleted',
-        authNotice:
-          failedCleanupCount > 0
-            ? `Account deleted, but ${failedCleanupCount} local project cache item(s) could not be removed from this browser.`
-            : null,
+        authNotice: deletionNotices.length > 0 ? `Account deleted. ${deletionNotices.join(' ')}` : null,
       };
     });
   },
@@ -693,6 +727,9 @@ Begin drafting your manuscript in PaperBuild.
     });
     await get().refreshFiles();
     await get().refreshGit();
+    if ((await getAccessToken()) ?? get().accessToken) {
+      await get().syncDriveNow();
+    }
     await get().compileProject();
   },
 
@@ -710,7 +747,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await upsertSupabaseProject(supaUser.id, updated);
+      await upsertSupabaseProject(updated);
     }
     const projects = await vfs.listProjects();
     set({ activeProject: updated, projects });
@@ -724,7 +761,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await upsertSupabaseProject(supaUser.id, updated);
+      await upsertSupabaseProject(updated);
     }
     set({ activeProject: updated });
     await get().compileProject();
@@ -737,7 +774,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await upsertSupabaseProject(supaUser.id, updated);
+      await upsertSupabaseProject(updated);
     }
     set({ activeProject: updated });
     await get().compileProject();
@@ -776,7 +813,7 @@ Begin drafting your manuscript in PaperBuild.
     const written = await vfs.writeFile(project.id, path, content, 'text');
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await upsertSupabaseFile(supaUser.id, project.id, path, 'text', content, written.sha256, written.size);
+      await upsertSupabaseFile(project.id, path, 'text', content, written.sha256, written.size);
     }
     const entries = await vfs.listFiles(project.id, false);
     set((s) => ({
@@ -801,7 +838,7 @@ Begin drafting your manuscript in PaperBuild.
     const written = await vfs.writeFile(project.id, path, content, kind);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await upsertSupabaseFile(supaUser.id, project.id, path, kind, content, written.sha256, written.size);
+      await upsertSupabaseFile(project.id, path, kind, content, written.sha256, written.size);
     }
     await get().refreshFiles();
     await get().openFile(path);
@@ -891,7 +928,7 @@ Begin drafting your manuscript in PaperBuild.
         const written = await vfs.writeFile(project.id, cleanPath, buf, 'binary');
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          await upsertSupabaseFile(supaUser.id, project.id, cleanPath, 'binary', buf, written.sha256, written.size);
+          await upsertSupabaseFile(project.id, cleanPath, 'binary', buf, written.sha256, written.size);
         }
       } else {
         const text = await file.text();
@@ -899,7 +936,6 @@ Begin drafting your manuscript in PaperBuild.
         const supaUser = get().supabaseUser;
         if (supaUser) {
           await upsertSupabaseFile(
-            supaUser.id,
             project.id,
             cleanPath,
             'text',
@@ -1242,7 +1278,6 @@ Begin drafting your manuscript in PaperBuild.
                 const written = await vfs.writeFile(project.id, op.path, content, 'text');
                 if (supaUser) {
                   await upsertSupabaseFile(
-                    supaUser.id,
                     project.id,
                     op.path,
                     'text',
@@ -1360,7 +1395,6 @@ Begin drafting your manuscript in PaperBuild.
       const written = await vfs.writeFile(project.id, op.path, content, 'text');
       if (supaUser) {
         await upsertSupabaseFile(
-          supaUser.id,
           project.id,
           op.path,
           'text',
@@ -1452,7 +1486,6 @@ Begin drafting your manuscript in PaperBuild.
       const supaUser = get().supabaseUser;
       if (supaUser) {
         await upsertSupabaseFile(
-          supaUser.id,
           project.id,
           op.path,
           'text',
@@ -1501,15 +1534,39 @@ Begin drafting your manuscript in PaperBuild.
 
   syncDriveNow: async () => {
     const project = get().activeProject;
-    const token = (await getAccessToken()) ?? get().accessToken;
-    if (!project || !token) {
-      set({ syncState: 'OFFLINE', syncMessage: 'Local workspace' });
+    const token = await getAccessToken();
+    if (!token) {
+      set({
+        accessToken: null,
+        driveConnected: false,
+        syncState: 'OFFLINE',
+        syncMessage: 'Connect Google Drive',
+      });
+      return;
+    }
+    set({ accessToken: token, driveConnected: true });
+    if (!project) {
+      set({ syncState: 'IDLE', syncMessage: 'Connected to Google Drive' });
       return;
     }
 
     set({ syncState: 'SYNCING', syncMessage: 'Syncing with Google Drive...' });
     try {
-      const res = await syncProjectWithDrive(token, project);
+      let res: Awaited<ReturnType<typeof syncProjectWithDrive>>;
+      try {
+        res = await syncProjectWithDrive(token, project);
+      } catch (error) {
+        if (!(error instanceof DriveAuthError)) throw error;
+        clearAccessToken();
+        set({ accessToken: null });
+        const refreshedToken = await getAccessToken(true);
+        if (!refreshedToken) {
+          set({ driveConnected: false });
+          throw error;
+        }
+        set({ accessToken: refreshedToken, driveConnected: true });
+        res = await syncProjectWithDrive(refreshedToken, project);
+      }
       const updatedProject: ProjectMeta = {
         ...project,
         driveFolderId: res.driveFolderId,
@@ -1525,6 +1582,7 @@ Begin drafting your manuscript in PaperBuild.
       }
       set({
         activeProject: updatedProject,
+        driveConnected: true,
         driveFolderUrl: res.driveFolderUrl ?? get().driveFolderUrl,
         syncState: res.conflicts.length > 0 ? 'CONFLICT' : 'IDLE',
         syncMessage:
@@ -1537,16 +1595,12 @@ Begin drafting your manuscript in PaperBuild.
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearAccessToken();
-        const hasSupabaseSession = Boolean(get().supabaseUser);
         set({
           user: null,
           accessToken: null,
-          needsAuth: !hasSupabaseSession,
           syncState: 'ERROR',
-          syncMessage: 'Session expired',
-          authNotice: hasSupabaseSession
-            ? null
-            : 'Your Google Drive session expired. Please sign in again to resume syncing.',
+          syncMessage: 'Google Drive authorization expired. Reconnect Drive.',
+          authNotice: 'Google Drive authorization expired. Reconnect Drive to continue syncing.',
         });
         return;
       }
@@ -1656,7 +1710,7 @@ Begin drafting your manuscript in PaperBuild.
         await vfs.saveProject(updated);
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          await upsertSupabaseProject(supaUser.id, updated);
+          await upsertSupabaseProject(updated);
         }
         set((s) => ({
           activeProject: s.activeProject?.id === project.id ? updated : s.activeProject,

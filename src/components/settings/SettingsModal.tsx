@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Database,
+  CloudOff,
   FileText,
   Info,
   LogOut,
@@ -45,6 +46,8 @@ export function SettingsModal() {
   const projects = useIdeStore((s) => s.projects);
   const supabaseUser = useIdeStore((s) => s.supabaseUser);
   const firebaseUser = useIdeStore((s) => s.user);
+  const driveConnected = useIdeStore((s) => s.driveConnected);
+  const disconnectDrive = useIdeStore((s) => s.disconnectDrive);
   const defaultTexEngine = useIdeStore((s) => s.defaultTexEngine);
   const setDefaultTexEngine = useIdeStore((s) => s.setDefaultTexEngine);
   const openShareModal = useIdeStore((s) => s.openShareModal);
@@ -104,6 +107,24 @@ export function SettingsModal() {
       close();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign out.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDisconnectDrive = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const googleRevoked = await disconnectDrive();
+      setNotice(
+        googleRevoked
+          ? 'Google Drive disconnected and its authorization revoked.'
+          : 'Google Drive disconnected from PaperBuild. You can also remove its Google permission in your Google Account.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not disconnect Google Drive.');
     } finally {
       setBusy(false);
     }
@@ -236,6 +257,27 @@ export function SettingsModal() {
                   label="Phone number"
                   value={supabaseUser?.phone || firebaseUser?.phoneNumber || 'Not provided'}
                 />
+                <div className="flex items-center justify-between gap-4 py-4">
+                  <div>
+                    <div className="text-sm">Google Drive</div>
+                    <p className="mt-1 text-xs text-[#71717A]">
+                      {driveConnected
+                        ? 'Connected to this PaperBuild account across devices.'
+                        : 'No Google Drive account is connected.'}
+                    </p>
+                  </div>
+                  {driveConnected && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDisconnectDrive()}
+                      className="flex shrink-0 items-center gap-2 rounded-full border border-[#EF4444]/60 px-3.5 py-2 text-sm text-[#F87171] hover:bg-[#EF4444]/10 disabled:opacity-50"
+                    >
+                      <CloudOff className="h-3.5 w-3.5" />
+                      Disconnect
+                    </button>
+                  )}
+                </div>
                 <div className="flex items-center justify-between gap-4 py-4">
                   <div>
                     <div className="text-sm">{supabaseUser ? 'Log out of all devices' : 'Sign out'}</div>

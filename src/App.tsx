@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Loader2 } from 'lucide-react';
+import { Loader2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { FloatingAgentBar } from './components/agent/FloatingAgentBar.tsx';
 import { AuthConnectScreen } from './components/auth/AuthConnectScreen.tsx';
@@ -25,46 +25,18 @@ import {
   signInWithGoogleOAuth,
   subscribeSupabaseAuth,
 } from './db/supabaseAuth.ts';
-import { completeGoogleSignIn, googleSignIn, initAuth } from './drive/authClient.ts';
+import { initAuth } from './drive/authClient.ts';
+import { startDriveOAuth } from './drive/driveConnection.ts';
 import { useIdeStore } from './store/useIdeStore.ts';
-
-function getGoogleSignInErrorMessage(error: unknown): string {
-  const code =
-    error instanceof Error && 'code' in error && typeof error.code === 'string'
-      ? error.code
-      : '';
-
-  switch (code) {
-    case 'auth/unauthorized-domain':
-      return 'This site is not authorized for Google Sign-In. Add this hostname in Firebase Console under Authentication > Settings > Authorized domains, then try again.';
-    case 'auth/operation-not-allowed':
-      return 'Google Sign-In is disabled for this Firebase project. Enable the Google provider under Firebase Console > Authentication > Sign-in method.';
-    case 'auth/popup-blocked':
-      return 'The browser blocked the Google Sign-In popup. Allow pop-ups for this site and try again.';
-    case 'auth/popup-closed-by-user':
-    case 'auth/cancelled-popup-request':
-      return 'Google Sign-In was cancelled. Try again when ready.';
-    case 'auth/invalid-api-key':
-      return 'Google Sign-In has an invalid Firebase API key. Check the VITE_FIREBASE_* environment variables in Vercel and redeploy.';
-    case 'auth/network-request-failed':
-      return 'Google Sign-In could not reach Firebase. Check your connection and try again.';
-    default:
-      return error instanceof Error
-        ? `Google Sign-In failed: ${error.message}`
-        : 'Google Sign-In failed unexpectedly. Please try again.';
-  }
-}
 
 export default function App() {
   const isCheckingAuth = useIdeStore((s) => s.isCheckingAuth);
   const needsAuth = useIdeStore((s) => s.needsAuth);
   const authNotice = useIdeStore((s) => s.authNotice);
   const currentPage = useIdeStore((s) => s.currentPage);
-  const setSignedIn = useIdeStore((s) => s.setSignedIn);
-  const setSupabaseSignedIn = useIdeStore((s) => s.setSupabaseSignedIn);
-  const setDriveSignedIn = useIdeStore((s) => s.setDriveSignedIn);
-  const setPasswordRecoveryMode = useIdeStore((s) => s.setPasswordRecoveryMode);
   const setSignedOut = useIdeStore((s) => s.setSignedOut);
+  const setSupabaseSignedIn = useIdeStore((s) => s.setSupabaseSignedIn);
+  const setPasswordRecoveryMode = useIdeStore((s) => s.setPasswordRecoveryMode);
   const setAuthChecking = useIdeStore((s) => s.setAuthChecking);
   const enterOfflineWorkspace = useIdeStore((s) => s.enterOfflineWorkspace);
   const setAuthNotice = useIdeStore((s) => s.setAuthNotice);
@@ -86,6 +58,12 @@ export default function App() {
       const isRecoveryUrl =
         window.location.hash.includes('type=recovery') ||
         window.location.search.includes('type=recovery');
+      const driveResult = new URLSearchParams(window.location.search).get('drive');
+      if (driveResult) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('drive');
+        window.history.replaceState({}, '', url.toString());
+      }
       const supaSession = await getCurrentSupabaseSession();
       if (!active) return;
       if (isRecoveryUrl) {
@@ -95,8 +73,22 @@ export default function App() {
       }
       if (supaSession?.user) {
         await setSupabaseSignedIn(supaSession.user);
+        if (driveResult === 'connected') {
+          setAuthNotice('Google Drive connected to this PaperBuild account.');
+        } else if (driveResult === 'cancelled') {
+          setAuthNotice('Google Drive connection was cancelled.');
+        } else if (driveResult === 'error') {
+          setAuthNotice('Google Drive could not be connected. Check the OAuth setup and try again.');
+        }
       } else {
         setAuthChecking(false);
+        if (driveResult) {
+          setAuthNotice(
+            driveResult === 'connected'
+              ? 'Google Drive was linked. Sign in to the same PaperBuild account to use it.'
+              : 'Google Drive could not be connected. Sign in to PaperBuild and try again.'
+          );
+        }
       }
     }
     void checkInitialAuth();
@@ -124,16 +116,13 @@ export default function App() {
     });
 
     const unsubFirebase = initAuth(
-      (signedInUser, token) => {
+      (firebaseUser) => {
         if (!active) return;
-        void setSignedIn(signedInUser, token);
+        useIdeStore.setState({ user: firebaseUser });
       },
       () => {
         if (!active) return;
-        const state = useIdeStore.getState();
-        if (!state.supabaseUser && !state.offlineMode && state.authView !== 'reset-password') {
-          setSignedOut();
-        }
+        useIdeStore.setState({ user: null });
       }
     );
 
@@ -142,7 +131,7 @@ export default function App() {
       unsubSupa();
       unsubFirebase();
     };
-  }, [setAuthChecking, setPasswordRecoveryMode, setSignedIn, setSignedOut, setSupabaseSignedIn]);
+  }, [setAuthChecking, setPasswordRecoveryMode, setSignedOut, setSupabaseSignedIn, setAuthNotice]);
 
   const handleGoogleSignIn = async () => {
     setIsLoggingIn(true);
@@ -160,15 +149,10 @@ export default function App() {
     setIsLoggingIn(true);
     setAuthNotice(null);
     try {
-      const result = await googleSignIn();
-      if (result) {
-        await setDriveSignedIn(result.user, result.accessToken);
-      }
+      const authorizationUrl = await startDriveOAuth();
+      window.location.assign(authorizationUrl);
     } catch (err) {
-      console.error('Google Drive connection failed:', err);
-      setAuthNotice(getGoogleSignInErrorMessage(err));
-    } finally {
-      completeGoogleSignIn();
+      setAuthNotice(err instanceof Error ? err.message : 'Google Drive connection failed.');
       setIsLoggingIn(false);
     }
   };
@@ -223,6 +207,7 @@ export default function App() {
     return (
       <>
         <ProjectsPage onConnectGoogle={() => void handleConnectGoogleDrive()} />
+        <WorkspaceNotice />
         <ShareModal />
         <SettingsModal />
         <ConfirmDialog />
@@ -231,7 +216,8 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090B] text-[#FAFAFA]">
+    <>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090B] text-[#FAFAFA]">
       <TopBar onConnectGoogle={() => void handleConnectGoogleDrive()} />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -275,6 +261,31 @@ export default function App() {
       <ShareModal />
       <SettingsModal />
       <ConfirmDialog />
+      </div>
+      <WorkspaceNotice />
+    </>
+  );
+}
+
+function WorkspaceNotice() {
+  const notice = useIdeStore((s) => s.authNotice);
+  const setAuthNotice = useIdeStore((s) => s.setAuthNotice);
+  if (!notice) return null;
+
+  return (
+    <div
+      role="alert"
+      className="fixed bottom-4 right-4 z-[80] flex max-w-md items-start gap-3 rounded-lg border border-[#EF4444]/40 bg-[#18181B] px-4 py-3 text-sm text-[#FCA5A5] shadow-xl"
+    >
+      <span>{notice}</span>
+      <button
+        type="button"
+        onClick={() => setAuthNotice(null)}
+        aria-label="Dismiss notification"
+        className="shrink-0 rounded p-0.5 text-[#A1A1AA] hover:bg-[#27272A] hover:text-[#FAFAFA]"
+      >
+        <X className="h-4 w-4" />
+      </button>
     </div>
   );
 }

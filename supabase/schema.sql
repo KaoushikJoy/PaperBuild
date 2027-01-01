@@ -18,6 +18,8 @@ create table if not exists public.projects (
   updated_at timestamptz not null default now()
 );
 
+alter table public.projects alter column owner_id set default auth.uid();
+
 -- Safe idempotent migration for existing installations
 alter table public.projects add column if not exists share_enabled boolean not null default false;
 alter table public.projects add column if not exists share_token text;
@@ -43,6 +45,8 @@ create table if not exists public.project_files (
   updated_at timestamptz not null default now(),
   unique (project_id, path)
 );
+
+alter table public.project_files alter column owner_id set default auth.uid();
 
 create index if not exists idx_project_files_project
   on public.project_files(project_id);
@@ -175,3 +179,29 @@ end;
 $$;
 
 grant execute on function public.get_shared_project(text) to anon, authenticated;
+
+-- Server-only Google Drive OAuth credentials and short-lived authorization state.
+create table if not exists public.drive_oauth_connections (
+  supabase_user_id uuid primary key references auth.users(id) on delete cascade,
+  refresh_token_ciphertext text not null,
+  refresh_token_iv text not null,
+  refresh_token_tag text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.drive_oauth_states (
+  state_hash text primary key,
+  supabase_user_id uuid not null references auth.users(id) on delete cascade,
+  code_verifier text not null,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.drive_oauth_connections enable row level security;
+alter table public.drive_oauth_states enable row level security;
+
+revoke all on table public.drive_oauth_connections, public.drive_oauth_states
+  from public, anon, authenticated;
+grant all on table public.drive_oauth_connections, public.drive_oauth_states
+  to service_role;

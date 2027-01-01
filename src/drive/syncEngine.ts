@@ -71,16 +71,13 @@ interface SyncProjectResult {
   driveFolderUrl?: string;
 }
 
-// Serialize Drive sync runs per project so concurrent triggers cannot race and trigger false conflicts
+// Queue Drive sync runs per project so edits during an upload are picked up by the next run.
 const activeProjectSyncs = new Map<string, Promise<SyncProjectResult>>();
 
 export async function syncProjectWithDrive(token: string, project: ProjectMeta): Promise<SyncProjectResult> {
-  const inFlight = activeProjectSyncs.get(project.id);
-  if (inFlight) {
-    return inFlight;
-  }
-
-  const run = runSyncProjectWithDrive(token, project).finally(() => {
+  const previous = activeProjectSyncs.get(project.id);
+  const runSync = () => runSyncProjectWithDrive(token, project);
+  const run = (previous ? previous.then(runSync, runSync) : runSync()).finally(() => {
     if (activeProjectSyncs.get(project.id) === run) {
       activeProjectSyncs.delete(project.id);
     }

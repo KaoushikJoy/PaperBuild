@@ -51,53 +51,52 @@ export async function signInWithEmailPassword(email: string, password: string) {
   return data;
 }
 
-export async function signUpWithEmailPassword(email: string, password: string, fullName?: string) {
-  const client = requireSupabase();
-  const { data, error } = await client.auth.signUp({
+export async function signUpWithEmailPassword(
+  email: string,
+  password: string,
+  fullName?: string
+): Promise<{ user: SupabaseUser | null; session: Session | null }> {
+  await requestAuthEmail('/api/auth/signup', {
     email: email.trim(),
     password,
-    options: {
-      emailRedirectTo: window.location.origin,
-      data: fullName?.trim() ? { full_name: fullName.trim() } : undefined,
-    },
+    fullName: fullName?.trim() || undefined,
   });
-  if (error) throw error;
-  return data;
+  const user: SupabaseUser | null = null;
+  const session: Session | null = null;
+  return { user, session };
 }
 
-export async function verifySupabaseEmailOtp(
-  email: string,
-  token: string,
-  type: 'signup' | 'recovery'
-) {
-  const client = requireSupabase();
-  const { data, error } = await client.auth.verifyOtp({
-    email: email.trim(),
-    token: token.trim(),
-    type,
-  });
-  if (error) throw error;
-  return data;
-}
-
-export async function resendSignupVerification(email: string) {
-  const client = requireSupabase();
-  const { error } = await client.auth.resend({
-    type: 'signup',
-    email: email.trim(),
-    options: {
-      emailRedirectTo: window.location.origin,
-    },
-  });
-  if (error) throw error;
+export async function sendEmailSignInLink(email: string) {
+  await requestAuthEmail('/api/auth/sign-in-link', { email: email.trim() });
 }
 
 export async function sendPasswordReset(email: string) {
-  const client = requireSupabase();
-  const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
-    redirectTo: window.location.origin,
+  await requestAuthEmail('/api/auth/password-reset', { email: email.trim() });
+}
+
+async function requestAuthEmail(path: string, payload: Record<string, string | undefined>): Promise<void> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
   });
-  if (error) throw error;
+
+  let result: { accepted?: unknown; error?: unknown };
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(
+      response.ok
+        ? 'The email service returned an invalid response.'
+        : `Email request failed (HTTP ${response.status}).`
+    );
+  }
+
+  if (!response.ok || result.accepted !== true) {
+    throw new Error(
+      typeof result.error === 'string' ? result.error : 'Could not send the email. Please try again.'
+    );
+  }
 }
 
 export async function completePasswordReset(newPassword: string) {
@@ -135,7 +134,7 @@ export async function updateSupabaseDefaultTexEngine(engine: TexEngine) {
   if (error) throw error;
 }
 
-export async function deleteSupabaseAccount(): Promise<string[]> {
+export async function deleteSupabaseAccount(): Promise<{ projectIds: string[]; driveRevoked: boolean }> {
   const session = await getCurrentSupabaseSession();
   if (!session?.access_token) {
     throw new Error('Your session expired. Sign in again before deleting your account.');
@@ -145,7 +144,7 @@ export async function deleteSupabaseAccount(): Promise<string[]> {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${session.access_token}` },
   });
-  let result: { deleted?: unknown; projectIds?: unknown; error?: unknown };
+  let result: { deleted?: unknown; projectIds?: unknown; driveRevoked?: unknown; error?: unknown };
   try {
     result = await response.json();
   } catch {
@@ -165,7 +164,12 @@ export async function deleteSupabaseAccount(): Promise<string[]> {
       'The account was deleted, but the server did not return the project cleanup list. Refresh this browser to finish cleanup.'
     );
   }
-  return result.projectIds;
+  if (typeof result.driveRevoked !== 'boolean') {
+    throw new Error(
+      'The account was deleted, but the server could not confirm Google Drive revocation. Check your Google Account permissions.'
+    );
+  }
+  return { projectIds: result.projectIds, driveRevoked: result.driveRevoked };
 }
 
 function isStringArray(value: unknown): value is string[] {

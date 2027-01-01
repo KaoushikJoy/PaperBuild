@@ -6,12 +6,26 @@ import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { CompileRequestSchema } from './src/shared/types.ts';
 import { getAgentProvidersInfo, runAgentWorkflow } from './server/services/agentService.ts';
+import { createAuthEmailService } from './server/services/authEmailService.ts';
 import { runCompilePipeline } from './server/services/compileService.ts';
+import { EmailProviderConfigurationError } from './server/services/emailProviderErrors.ts';
 import {
   deleteSharesForProjects,
   lookupShareByToken,
   publishOrUpdateShare,
 } from './server/services/shareService.ts';
+import {
+  completeDriveOAuth,
+  consumeDriveOAuthState,
+  disconnectDrive,
+  DriveOAuthGrantExpiredError,
+  DriveOAuthServiceError,
+  getDriveAccessToken,
+  getDriveOAuthReturnUrl,
+  hasDriveConnection,
+  startDriveOAuth,
+  verifySupabaseBearer,
+} from './server/services/driveOAuthService.ts';
 import { queryForwardSyncTex, queryInverseSyncTex } from './server/services/synctexStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -34,6 +48,25 @@ function rateLimit(maxRequests: number, windowMs: number): express.RequestHandle
     rateBuckets.set(key, hits);
     next();
   };
+}
+
+async function requireDriveUserId(req: express.Request, res: express.Response): Promise<string | null> {
+  const bearer = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+  if (!bearer) {
+    res.status(401).json({ error: 'Sign in to PaperBuild before connecting Google Drive.' });
+    return null;
+  }
+  try {
+    return await verifySupabaseBearer(bearer);
+  } catch (error) {
+    const statusCode = error instanceof DriveOAuthServiceError ? error.statusCode : 500;
+    const message =
+      error instanceof DriveOAuthServiceError
+        ? error.message
+        : 'Could not verify the PaperBuild session.';
+    res.status(statusCode).json({ error: message });
+    return null;
+  }
 }
 
 const AgentRequestSchema = z.object({
@@ -92,6 +125,16 @@ const InverseSyncTexSchema = z.object({
   y: z.number(),
 });
 
+const SignupEmailSchema = z.object({
+  email: z.string().trim().email().max(254),
+  password: z.string().min(6).max(128),
+  fullName: z.string().trim().max(120).optional(),
+});
+
+const AuthEmailAddressSchema = z.object({
+  email: z.string().trim().email().max(254),
+});
+
 const PublishShareSchema = z.object({
   projectId: z.string().min(1).max(120),
   name: z.string().min(1).max(200),
@@ -123,6 +166,170 @@ export async function createApp() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'paperbuild-api', timestamp: Date.now() });
+  });
+
+  app.post('/api/auth/signup', rateLimit(5, 60_000), async (req, res) => {
+    const parsed = SignupEmailSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid email address and a password of at least 6 characters.' });
+      return;
+    }
+
+    try {
+      await createAuthEmailService().sendSignupConfirmation(
+        parsed.data.email.toLowerCase(),
+        parsed.data.password,
+        parsed.data.fullName || undefined
+      );
+      res.json({ accepted: true });
+    } catch (error) {
+      if (error instanceof EmailProviderConfigurationError) {
+        res.status(503).json({ error: error.message });
+        return;
+      }
+      console.error('Could not send signup confirmation email:', error instanceof Error ? error.message : 'Unknown error');
+      res.status(502).json({ error: 'Could not send the confirmation email. Check the email setup and try again.' });
+    }
+  });
+
+  app.post('/api/auth/sign-in-link', rateLimit(5, 60_000), async (req, res) => {
+    const parsed = AuthEmailAddressSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+
+    try {
+      await createAuthEmailService().sendSignInLink(parsed.data.email.toLowerCase());
+      res.json({ accepted: true });
+    } catch (error) {
+      if (error instanceof EmailProviderConfigurationError) {
+        res.status(503).json({ error: error.message });
+        return;
+      }
+      console.error('Could not send sign-in link email:', error instanceof Error ? error.message : 'Unknown error');
+      res.status(502).json({ error: 'Could not send a sign-in link. Check the email setup and try again.' });
+    }
+  });
+
+  app.post('/api/auth/password-reset', rateLimit(5, 60_000), async (req, res) => {
+    const parsed = AuthEmailAddressSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+
+    try {
+      await createAuthEmailService().sendPasswordRecovery(parsed.data.email.toLowerCase());
+      res.json({ accepted: true });
+    } catch (error) {
+      if (error instanceof EmailProviderConfigurationError) {
+        res.status(503).json({ error: error.message });
+        return;
+      }
+      console.error('Could not send password recovery email:', error instanceof Error ? error.message : 'Unknown error');
+      res.status(502).json({ error: 'Could not send the password reset email. Check the email setup and try again.' });
+    }
+  });
+
+  app.post('/api/drive/oauth/start', rateLimit(5, 10 * 60_000), async (req, res) => {
+    const userId = await requireDriveUserId(req, res);
+    if (!userId) return;
+    try {
+      const authorizationUrl = await startDriveOAuth(userId);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ authorizationUrl });
+    } catch (error) {
+      const statusCode = error instanceof DriveOAuthServiceError ? error.statusCode : 500;
+      const message =
+        error instanceof DriveOAuthServiceError
+          ? error.message
+          : 'Could not start Google Drive authorization.';
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.get('/api/drive/oauth/callback', rateLimit(30, 60_000), async (req, res) => {
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const providerError = typeof req.query.error === 'string' ? req.query.error : '';
+    try {
+      const oauthState = await consumeDriveOAuthState(state);
+      if (providerError) {
+        res.redirect(303, getDriveOAuthReturnUrl('cancelled'));
+        return;
+      }
+      if (!code) {
+        res.redirect(303, getDriveOAuthReturnUrl('error'));
+        return;
+      }
+      await completeDriveOAuth(oauthState.supabase_user_id, code, oauthState.code_verifier);
+      res.redirect(303, getDriveOAuthReturnUrl('connected'));
+    } catch (error) {
+      console.error(
+        'Google Drive OAuth callback failed:',
+        error instanceof Error ? error.message : 'Unknown error'
+      );
+      try {
+        res.redirect(303, getDriveOAuthReturnUrl('error'));
+      } catch {
+        res.status(500).send('Google Drive authorization failed. Return to PaperBuild and try again.');
+      }
+    }
+  });
+
+  app.get('/api/drive/access-token', rateLimit(60, 60_000), async (req, res) => {
+    const userId = await requireDriveUserId(req, res);
+    if (!userId) return;
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const result = await getDriveAccessToken(userId);
+      res.json(result);
+    } catch (error) {
+      if (error instanceof DriveOAuthGrantExpiredError) {
+        res.json({ connected: false, reconnectRequired: true });
+        return;
+      }
+      const statusCode = error instanceof DriveOAuthServiceError ? error.statusCode : 500;
+      const message =
+        error instanceof DriveOAuthServiceError
+          ? error.message
+          : 'Could not refresh Google Drive access.';
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.get('/api/drive/connection', rateLimit(60, 60_000), async (req, res) => {
+    const userId = await requireDriveUserId(req, res);
+    if (!userId) return;
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      res.json({ connected: await hasDriveConnection(userId) });
+    } catch (error) {
+      const statusCode = error instanceof DriveOAuthServiceError ? error.statusCode : 500;
+      const message =
+        error instanceof DriveOAuthServiceError
+          ? error.message
+          : 'Could not read the Google Drive connection status.';
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.delete('/api/drive/connection', rateLimit(5, 60_000), async (req, res) => {
+    const userId = await requireDriveUserId(req, res);
+    if (!userId) return;
+    try {
+      const result = await disconnectDrive(userId);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ disconnected: true, googleRevoked: result.revoked });
+    } catch (error) {
+      const statusCode = error instanceof DriveOAuthServiceError ? error.statusCode : 500;
+      const message =
+        error instanceof DriveOAuthServiceError
+          ? error.message
+          : 'Could not disconnect Google Drive.';
+      res.status(statusCode).json({ error: message });
+    }
   });
 
   app.delete('/api/account', rateLimit(3, 60_000), async (req, res) => {
@@ -173,8 +380,21 @@ export async function createApp() {
       }
 
       const projectIds = (projects ?? []).map((project) => project.id);
-      await deleteSharesForProjects(projectIds);
+      let driveRevoked = true;
+      try {
+        driveRevoked = (await disconnectDrive(authData.user.id)).revoked;
+      } catch (error) {
+        console.error(
+          'Could not remove the Google Drive grant before account deletion:',
+          error instanceof Error ? error.message : 'Unknown error'
+        );
+        res.status(503).json({
+          error: 'Could not safely remove the saved Google Drive connection. Account deletion was cancelled; retry.',
+        });
+        return;
+      }
 
+      await deleteSharesForProjects(projectIds);
       const { error: deleteError } = await adminClient.auth.admin.deleteUser(authData.user.id);
       if (deleteError) {
         console.error('Supabase account deletion failed:', deleteError.message);
@@ -182,7 +402,8 @@ export async function createApp() {
         return;
       }
 
-      res.json({ deleted: true, projectIds });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ deleted: true, projectIds, driveRevoked });
     } catch (error) {
       console.error('Account deletion failed:', error instanceof Error ? error.message : 'Unknown error');
       res.status(500).json({ error: 'Account deletion failed before completion. Please retry.' });

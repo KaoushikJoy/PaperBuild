@@ -1,12 +1,11 @@
-import { ArrowLeft, BookOpen, CheckCircle2, KeyRound, Loader2, MailCheck } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, KeyRound, Loader2 } from 'lucide-react';
 import { useState } from 'react';
 import {
   completePasswordReset,
-  resendSignupVerification,
+  sendEmailSignInLink,
   sendPasswordReset,
   signInWithEmailPassword,
   signUpWithEmailPassword,
-  verifySupabaseEmailOtp,
   type SupabaseUser,
 } from '../../db/supabaseAuth.ts';
 import { isSupabaseConfigured } from '../../lib/supabaseClient.ts';
@@ -19,6 +18,11 @@ interface AuthConnectScreenProps {
   isSigningIn: boolean;
   notice: string | null;
 }
+
+type EmailSuccess = {
+  kind: 'signup' | 'recovery' | 'sign-in-link';
+  email: string;
+};
 
 export function AuthConnectScreen({
   onGoogleSignIn,
@@ -35,17 +39,18 @@ export function AuthConnectScreen({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [otpCode, setOtpCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [needsResend, setNeedsResend] = useState(false);
+  const [emailSuccess, setEmailSuccess] = useState<EmailSuccess | null>(null);
 
   const clearFeedback = () => {
     setLocalError(null);
     setInfoMsg(null);
     setAuthNotice(null);
     setNeedsResend(false);
+    setEmailSuccess(null);
   };
 
   const handleSignIn = async (e: React.FormEvent) => {
@@ -85,9 +90,8 @@ export function AuthConnectScreen({
       if (res.session?.user) {
         await onSupabaseAuthenticated(res.session.user);
       } else {
-        setOtpCode('');
-        setAuthView('verify-signup');
-        setInfoMsg(`Verification email sent to ${email.trim()}. Check your inbox for the confirmation link or 6-digit code.`);
+        setAuthView('signin');
+        setEmailSuccess({ kind: 'signup', email: email.trim() });
       }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Registration failed.');
@@ -96,30 +100,15 @@ export function AuthConnectScreen({
     }
   };
 
-  const handleVerifySignup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearFeedback();
+  const handleSendEmailSignInLink = async () => {
+    setLocalError(null);
+    setInfoMsg(null);
     setBusy(true);
     try {
-      const res = await verifySupabaseEmailOtp(email, otpCode, 'signup');
-      if (res.user) {
-        await onSupabaseAuthenticated(res.user);
-      }
+      await sendEmailSignInLink(email);
+      setEmailSuccess({ kind: 'sign-in-link', email: email.trim() });
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Invalid or expired verification code.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResendSignup = async () => {
-    clearFeedback();
-    setBusy(true);
-    try {
-      await resendSignupVerification(email);
-      setInfoMsg(`A fresh verification email has been sent to ${email.trim()}.`);
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Could not resend verification email.');
+      setLocalError(err instanceof Error ? err.message : 'Could not send an email sign-in link.');
     } finally {
       setBusy(false);
     }
@@ -131,28 +120,10 @@ export function AuthConnectScreen({
     setBusy(true);
     try {
       await sendPasswordReset(email);
-      setOtpCode('');
-      setAuthView('verify-recovery');
-      setInfoMsg(`Password reset verification sent to ${email.trim()}. Click the email link or enter the 6-digit code below.`);
+      setAuthView('signin');
+      setEmailSuccess({ kind: 'recovery', email: email.trim() });
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Could not send password reset email.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyRecovery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearFeedback();
-    setBusy(true);
-    try {
-      await verifySupabaseEmailOtp(email, otpCode, 'recovery');
-      setPassword('');
-      setConfirmPassword('');
-      setAuthView('reset-password');
-      setInfoMsg('Verification confirmed. Set your new password below.');
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Invalid or expired recovery code.');
     } finally {
       setBusy(false);
     }
@@ -186,6 +157,77 @@ export function AuthConnectScreen({
   };
 
   const bannerError = localError || notice;
+
+  if (emailSuccess) {
+    const isSignup = emailSuccess.kind === 'signup';
+    const isRecovery = emailSuccess.kind === 'recovery';
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-[#09090B] p-6 text-[#FAFAFA]">
+        <div className="w-full max-w-md rounded-lg border border-[#27272A] bg-[#111113] p-7">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded border border-[#27272A] bg-[#18181B]">
+              <BookOpen className="h-4 w-4 text-[#FAFAFA]" />
+            </div>
+            <span className="text-lg font-semibold tracking-tight text-[#FAFAFA]">PaperBuild</span>
+          </div>
+
+          <div className="mt-8 flex h-11 w-11 items-center justify-center rounded-full border border-[#22C55E]/30 bg-[#16A34A]/10">
+            <CheckCircle2 className="h-5 w-5 text-[#86EFAC]" />
+          </div>
+          <h1 className="mt-4 text-lg font-semibold">
+            {isRecovery ? 'Check your email for a reset link' : 'Check your email'}
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-[#A1A1AA]">
+            {isSignup
+              ? 'If registration can proceed for this address, a confirmation link will be sent to:'
+              : isRecovery
+                ? 'If an account exists for this address, password reset instructions will be sent to:'
+                : 'If an account needs email verification, a secure sign-in link will be sent to:'}
+          </p>
+          <p className="mt-2 break-all rounded border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA]">
+            {emailSuccess.email}
+          </p>
+          <p className="mt-3 text-xs leading-relaxed text-[#71717A]">
+            {isSignup
+              ? 'Use the confirmation link in your email to verify the account before signing in. Check your spam folder if needed.'
+              : isRecovery
+                ? 'Open the link in that email to choose a new password. If it is not in your inbox, check your spam folder.'
+                : 'Open the secure link in your email to sign in. If it is not in your inbox, check your spam folder.'}
+          </p>
+
+          {bannerError && (
+            <div className="mt-4 rounded border border-[#EF4444]/40 bg-[#DC2626]/10 px-3 py-2 text-xs text-[#FCA5A5]">
+              {bannerError}
+            </div>
+          )}
+
+          <div className="mt-6 flex flex-col gap-2">
+            {isSignup && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSendEmailSignInLink()}
+                className="flex h-9 w-full items-center justify-center gap-2 rounded-md border border-[#3F3F46] bg-[#18181B] text-xs font-medium text-[#FAFAFA] hover:bg-[#27272A] disabled:opacity-40"
+              >
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Send an email sign-in link instead</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                clearFeedback();
+                setAuthView('signin');
+              }}
+              className="h-9 w-full rounded-md bg-[#FAFAFA] text-xs font-semibold text-[#09090B] hover:bg-[#E4E4E7]"
+            >
+              Back to sign in
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen w-full items-center justify-center overflow-y-auto bg-[#09090B] p-6 text-[#FAFAFA]">
@@ -244,13 +286,10 @@ export function AuthConnectScreen({
             {needsResend && (
               <button
                 type="button"
-                onClick={() => {
-                  void handleResendSignup();
-                  setAuthView('verify-signup');
-                }}
+                onClick={() => void handleSendEmailSignInLink()}
                 className="mt-1.5 font-medium text-[#FAFAFA] underline"
               >
-                Resend verification email
+                Send an email sign-in link
               </button>
             )}
           </div>
@@ -367,64 +406,8 @@ export function AuthConnectScreen({
               className="flex h-9 w-full items-center justify-center gap-2 rounded-md bg-[#FAFAFA] text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#E4E4E7] disabled:opacity-40"
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>Create Account & Send Verification</span>
+              <span>Create Account & Send Confirmation Link</span>
             </button>
-          </form>
-        )}
-
-        {/* Verify Registration Email (Link or 6-digit OTP) */}
-        {authView === 'verify-signup' && (
-          <form onSubmit={handleVerifySignup} className="mt-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
-              <MailCheck className="h-4 w-4" />
-              <span>Verify your email</span>
-            </div>
-            <p className="text-xs leading-relaxed text-[#A1A1AA]">
-              Click the verification link sent to <span className="font-mono text-[#FAFAFA]">{email}</span>, or enter the 6-digit verification code from the email below.
-            </p>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#A1A1AA]">Verification Code</label>
-              <input
-                type="text"
-                required
-                inputMode="numeric"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
-                placeholder="123456"
-                className="w-full rounded-md border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-sm tracking-widest text-[#FAFAFA] placeholder-[#52525B] outline-none focus:border-[#52525B]"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={busy}
-              className="flex h-9 w-full items-center justify-center gap-2 rounded-md bg-[#FAFAFA] text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#E4E4E7] disabled:opacity-40"
-            >
-              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>Verify & Continue</span>
-            </button>
-
-            <div className="flex items-center justify-between pt-1 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  clearFeedback();
-                  setAuthView('signin');
-                }}
-                className="flex items-center gap-1 text-[#A1A1AA] hover:text-[#FAFAFA]"
-              >
-                <ArrowLeft className="h-3 w-3" />
-                <span>Back to sign in</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleResendSignup()}
-                className="text-[#A1A1AA] hover:text-[#FAFAFA] hover:underline"
-              >
-                Resend email
-              </button>
-            </div>
           </form>
         )}
 
@@ -436,7 +419,7 @@ export function AuthConnectScreen({
               <span>Reset your password</span>
             </div>
             <p className="text-xs leading-relaxed text-[#A1A1AA]">
-              Enter your account email. Supabase will send a password recovery verification link and code.
+              Enter your account email. We will send a password reset link.
             </p>
             <div>
               <label className="mb-1 block text-xs font-medium text-[#A1A1AA]">Email</label>
@@ -456,7 +439,7 @@ export function AuthConnectScreen({
               className="flex h-9 w-full items-center justify-center gap-2 rounded-md bg-[#FAFAFA] text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#E4E4E7] disabled:opacity-40"
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>Send Recovery Verification</span>
+              <span>Send Password Reset Link</span>
             </button>
 
             <button
@@ -473,63 +456,7 @@ export function AuthConnectScreen({
           </form>
         )}
 
-        {/* Forgot Password Step 2: Verify Recovery OTP or Email Link */}
-        {authView === 'verify-recovery' && (
-          <form onSubmit={handleVerifyRecovery} className="mt-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
-              <MailCheck className="h-4 w-4" />
-              <span>Verify password reset</span>
-            </div>
-            <p className="text-xs leading-relaxed text-[#A1A1AA]">
-              Click the recovery link in <span className="font-mono text-[#FAFAFA]">{email}</span>, or enter the 6-digit recovery code below.
-            </p>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#A1A1AA]">Recovery Code</label>
-              <input
-                type="text"
-                required
-                inputMode="numeric"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
-                placeholder="123456"
-                className="w-full rounded-md border border-[#27272A] bg-[#09090B] px-3 py-2 font-mono text-sm tracking-widest text-[#FAFAFA] placeholder-[#52525B] outline-none focus:border-[#52525B]"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={busy}
-              className="flex h-9 w-full items-center justify-center gap-2 rounded-md bg-[#FAFAFA] text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#E4E4E7] disabled:opacity-40"
-            >
-              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>Verify Recovery Code</span>
-            </button>
-
-            <div className="flex items-center justify-between pt-1 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  clearFeedback();
-                  setAuthView('signin');
-                }}
-                className="flex items-center gap-1 text-[#A1A1AA] hover:text-[#FAFAFA]"
-              >
-                <ArrowLeft className="h-3 w-3" />
-                <span>Back to sign in</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void sendPasswordReset(email).then(() => setInfoMsg('Recovery email resent.'))}
-                className="text-[#A1A1AA] hover:text-[#FAFAFA] hover:underline"
-              >
-                Resend code
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Forgot Password Step 3: Set New Password */}
+        {/* Set New Password */}
         {authView === 'reset-password' && (
           <form onSubmit={handleCompleteReset} className="mt-5 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">

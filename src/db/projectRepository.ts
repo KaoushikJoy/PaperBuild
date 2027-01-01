@@ -38,6 +38,15 @@ function requireSupabase() {
   return supabase;
 }
 
+async function assertSupabaseOwner(ownerId: string): Promise<void> {
+  const client = requireSupabase();
+  const { data, error } = await client.auth.getUser();
+  if (error) throw error;
+  if (data.user?.id !== ownerId) {
+    throw new Error('The active Supabase session does not match the project owner. Sign out and sign in again.');
+  }
+}
+
 function rowToProjectMeta(row: DbProjectRow): ProjectMeta {
   return {
     id: row.id,
@@ -67,11 +76,10 @@ async function fetchSupabaseProjects(ownerId: string): Promise<ProjectMeta[]> {
   return ((data as DbProjectRow[]) ?? []).map(rowToProjectMeta);
 }
 
-export async function upsertSupabaseProject(ownerId: string, project: ProjectMeta): Promise<void> {
+export async function upsertSupabaseProject(project: ProjectMeta): Promise<void> {
   const client = requireSupabase();
   const { error } = await client.from('projects').upsert({
     id: project.id,
-    owner_id: ownerId,
     name: project.name,
     slug: project.slug,
     root_file: project.rootFile,
@@ -85,7 +93,17 @@ export async function upsertSupabaseProject(ownerId: string, project: ProjectMet
     created_at: new Date(project.createdAt).toISOString(),
     updated_at: new Date(project.updatedAt).toISOString(),
   });
-  if (error) throw error;
+  if (error) {
+    if (error.code === '42501') {
+      throw new Error(
+        `Supabase denied access to project "${project.name}". Apply the latest supabase/schema.sql. If this local project was synced under another Supabase account, its ID may already belong to that account.`
+      );
+    }
+    if (error.code === '23502' && error.message.includes('owner_id')) {
+      throw new Error('Apply the latest supabase/schema.sql so project ownership defaults to the signed-in Supabase user.');
+    }
+    throw error;
+  }
 }
 
 export async function deleteSupabaseProject(ownerId: string, projectId: string): Promise<void> {
@@ -95,7 +113,6 @@ export async function deleteSupabaseProject(ownerId: string, projectId: string):
 }
 
 export async function upsertSupabaseFile(
-  ownerId: string,
   projectId: string,
   path: string,
   kind: FileKind,
@@ -115,7 +132,6 @@ export async function upsertSupabaseFile(
     {
       id: `${projectId}::${path}`,
       project_id: projectId,
-      owner_id: ownerId,
       path,
       kind,
       content: serialized,
@@ -125,7 +141,15 @@ export async function upsertSupabaseFile(
     },
     { onConflict: 'project_id,path' }
   );
-  if (error) throw error;
+  if (error) {
+    if (error.code === '42501') {
+      throw new Error('Supabase denied access to a project file. Apply the latest supabase/schema.sql and verify the project belongs to this account.');
+    }
+    if (error.code === '23502' && error.message.includes('owner_id')) {
+      throw new Error('Apply the latest supabase/schema.sql so project ownership defaults to the signed-in Supabase user.');
+    }
+    throw error;
+  }
 }
 
 export async function deleteSupabaseFile(ownerId: string, projectId: string, path: string): Promise<void> {
@@ -162,13 +186,12 @@ async function hydrateProjectFromSupabase(ownerId: string, projectId: string): P
   }
 }
 
-export async function pushProjectToSupabase(ownerId: string, project: ProjectMeta): Promise<void> {
-  await upsertSupabaseProject(ownerId, project);
+async function pushProjectContentsToSupabase(project: ProjectMeta): Promise<void> {
+  await upsertSupabaseProject(project);
   const entries = await vfs.listFiles(project.id, false);
   for (const e of entries) {
     if (e.type !== 'file') continue;
     await upsertSupabaseFile(
-      ownerId,
       project.id,
       e.path,
       e.kind,
@@ -179,7 +202,13 @@ export async function pushProjectToSupabase(ownerId: string, project: ProjectMet
   }
 }
 
+export async function pushProjectToSupabase(ownerId: string, project: ProjectMeta): Promise<void> {
+  await assertSupabaseOwner(ownerId);
+  await pushProjectContentsToSupabase(project);
+}
+
 export async function syncWorkspaceWithSupabase(ownerId: string): Promise<ProjectMeta[]> {
+  await assertSupabaseOwner(ownerId);
   const remoteProjects = await fetchSupabaseProjects(ownerId);
   const localProjects = await vfs.listProjects();
   const localMap = new Map(localProjects.map((p) => [p.id, p]));
@@ -195,7 +224,7 @@ export async function syncWorkspaceWithSupabase(ownerId: string): Promise<Projec
 
   for (const lp of localProjects) {
     if (!remoteMap.has(lp.id)) {
-      await pushProjectToSupabase(ownerId, lp);
+      await pushProjectContentsToSupabase(lp);
     }
   }
 

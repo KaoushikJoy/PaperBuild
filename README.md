@@ -45,7 +45,7 @@ PaperBuild brings a modern code-editor workflow to academic and technical LaTeX 
 - **In-Browser Git (`isomorphic-git`)**: Initialize repositories, stage/unstage files, commit changes, view unified diffs, and switch branches directly inside the browser VFS.
 - **Mutually Exclusive Right Pane**: Toggle cleanly between **Preview** and **Git** in the workspace top bar.
 - **Google Drive Sync**: Sign in with Google (`drive.file` scope) to sync project folders under `PaperBuild/<slug>__<id>/`, using serialized per-project sync locks and SHA-256 verification to prevent spurious conflicts.
-- **Supabase Auth & Cloud Database (Optional)**: Full PostgreSQL persistence with Row-Level Security (`supabase/schema.sql`), email/password login, signup verification (magic link + 6-digit OTP), and forgot-password recovery.
+- **Supabase Auth & Cloud Database (Optional)**: Full PostgreSQL persistence with Row-Level Security (`supabase/schema.sql`), email/password login, confirmation and password-recovery links, and in-app email success screens.
 
 ---
 
@@ -75,9 +75,9 @@ PaperBuild brings a modern code-editor workflow to academic and technical LaTeX 
 │   │   └── projects/               # ProjectsPage (dashboard, search, ZIP import)
 │   ├── db/
 │   │   ├── projectRepository.ts    # Supabase PostgreSQL project & file sync
-│   │   └── supabaseAuth.ts         # Email/password, OTP verification, password reset
+│   │   └── supabaseAuth.ts         # Email/password, confirmation links, password recovery
 │   ├── drive/
-│   │   ├── authClient.ts           # Google Sign-In (in-memory OAuth access token)
+│   │   ├── authClient.ts             # Google Sign-In (tab-scoped OAuth access token)
 │   │   ├── driveClient.ts          # Google Drive REST API v3 wrapper
 │   │   └── syncEngine.ts           # Per-project serialized sync & SHA-256 checks
 │   ├── git/gitEngine.ts            # isomorphic-git wrapper backed by VFS
@@ -155,23 +155,29 @@ NODE_ENV=production npm start
 | `OPENAI_COMPAT_API_KEY` | Server | `""` | API key for the OpenAI-compatible provider. |
 | `OPENAI_COMPAT_MODEL` | Server | `gpt-4o` | Model name for the OpenAI-compatible provider. |
 | `PAPERBUILD_TEX_DOCKER` | Server | `false` | Set to `true` to compile inside the `paperbuild-tex:latest` Docker sandbox. |
-| `APP_URL` | Server | `""` | Public URL where the app is hosted (used for callbacks/links). |
+| `APP_URL` | Server | `""` | Public HTTPS site origin used by auth links and the Google Drive OAuth callback flow. |
+| `EMAIL_PROVIDER` | Server | `resend` | Server-side email adapter to use for auth messages. |
+| `RESEND_EMAIL_API_KEY` | Server | `""` | Resend API key used to send auth emails. Never prefix it with `VITE_`. |
+| `EMAIL_FROM` | Server | `PaperBuild <noreply@kaoushikjoy.tech>` | Verified sender address for auth emails. |
 | `VITE_SUPABASE_URL` | Client | `""` | Your Supabase project URL. |
 | `VITE_SUPABASE_ANON_KEY` | Client | `""` | Your Supabase anonymous public key. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server | `""` | Supabase service-role key used only by the authenticated account-deletion endpoint. Never prefix it with `VITE_` or expose it to the browser. |
-| `VITE_FIREBASE_API_KEY` | Client/Server | `""` | Firebase Web API key (for Google Sign-In and shared link verification). |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server | `""` | Server-only Supabase service-role key used for account deletion and generating auth links. Never prefix it with `VITE_` or expose it to the browser. |
+| `GOOGLE_DRIVE_OAUTH_CLIENT_ID` | Server | `""` | Google OAuth web client ID used by the server-side Drive authorization-code flow. |
+| `GOOGLE_DRIVE_OAUTH_CLIENT_SECRET` | Server | `""` | Secret for the Google OAuth web client. Never prefix it with `VITE_` or expose it to the browser. |
+| `GOOGLE_DRIVE_OAUTH_REDIRECT_URI` | Server | `APP_URL/api/drive/oauth/callback` | Exact OAuth callback URL registered in Google Cloud. |
+| `DRIVE_TOKEN_ENCRYPTION_KEY` | Server | `""` | Base64-encoded random 32-byte key used to encrypt Drive refresh tokens at rest. Keep it secret and backed up. |
+| `VITE_FIREBASE_API_KEY` | Client/Server | `""` | Firebase Web API key (for Firebase identity and shared-link compatibility). |
 | `VITE_FIREBASE_AUTH_DOMAIN` | Client | `""` | Firebase Auth domain (`<project>.firebaseapp.com`). |
 | `VITE_FIREBASE_PROJECT_ID` | Client | `""` | Firebase project ID. |
 | `VITE_FIREBASE_STORAGE_BUCKET` | Client | `""` | Firebase storage bucket. |
 | `VITE_FIREBASE_MESSAGING_SENDER_ID` | Client | `""` | Firebase messaging sender ID. |
 | `VITE_FIREBASE_APP_ID` | Client | `""` | Firebase web app ID. |
 | `VITE_FIREBASE_MEASUREMENT_ID` | Client | `""` | Optional Firebase Analytics measurement ID. |
-| `VITE_GOOGLE_DRIVE_SCOPE` | Client | `https://www.googleapis.com/auth/drive.file` | Google Drive OAuth scope requested on sign-in. |
 | `VITE_GOOGLE_DRIVE_API_URL` | Client | `https://www.googleapis.com/drive/v3` | Google Drive REST API base URL. |
 | `VITE_GOOGLE_DRIVE_UPLOAD_API_URL` | Client | `https://www.googleapis.com/upload/drive/v3` | Google Drive multipart upload API base URL. |
 | `FIREBASE_IDENTITY_TOOLKIT_URL` | Server | `https://identitytoolkit.googleapis.com/v1` | Firebase Identity Toolkit base URL for server-side ID token verification. |
 
-> **Security Note:** Private AI provider keys (`GEMINI_API_KEY`, `OPENAI_COMPAT_API_KEY`) and `SUPABASE_SERVICE_ROLE_KEY` are read **only on the Express server** and never exposed to client bundles.
+> **Security Note:** Private AI provider keys, `SUPABASE_SERVICE_ROLE_KEY`, `RESEND_EMAIL_API_KEY`, Google OAuth client secrets, and `DRIVE_TOKEN_ENCRYPTION_KEY` are server-only and never exposed to client bundles.
 
 ---
 
@@ -192,26 +198,56 @@ You can configure either or both providers in `.env` and switch between them at 
 ### Supabase (Accounts & Cloud Project Storage)
 
 1. Create a project in [Supabase](https://supabase.com/).
-2. Open the **SQL Editor** in your Supabase Dashboard and execute the latest [`supabase/schema.sql`](./supabase/schema.sql). Re-run it after app schema updates. This creates `public.projects`, `public.project_files`, authenticated table grants protected by Row-Level Security (`auth.uid() = owner_id`), and the `get_shared_project` RPC for public view links.
-3. In **Authentication -> Providers -> Email**, enable email signups/OTP codes as desired.
+2. Open the **SQL Editor** in the Supabase project matching `VITE_SUPABASE_URL` and execute the latest [`supabase/schema.sql`](./supabase/schema.sql). Re-run it after app schema updates. This creates project tables and the `get_shared_project` RPC, plus server-only Drive connection/state tables that are not granted to browser roles.
+3. In **Authentication -> Providers -> Email**, enable email signups and email confirmation.
 4. Enable and configure Google under **Authentication -> Providers**. Supabase Auth is the primary Google login; copy the Supabase callback URL shown there into the Google OAuth client's authorized redirect URIs.
 5. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` and restart the dev server.
-6. Add the deployed app URL under Supabase **Authentication -> URL Configuration -> Redirect URLs**.
-7. For permanent account deletion, set `SUPABASE_SERVICE_ROLE_KEY` as a server-side environment variable in your host (including Vercel), then redeploy. The Vercel API function is exposed under `/api/*`; do not add the service-role key as a `VITE_` variable.
+6. Set the deployed app URL as the Supabase **Site URL** and add it under **Authentication -> URL Configuration -> Redirect URLs**.
+7. Set `SUPABASE_SERVICE_ROLE_KEY` as a server-side environment variable in your host (including Vercel); it is required for account deletion, auth links, and securely managing Drive connection records. The Vercel API function is exposed under `/api/*`; do not add the service-role key as a `VITE_` variable.
 
-Signed-in project metadata, source files, each project's share settings, and the default compiler preference are synchronized to Supabase. Share permissions are set per project. Offline mode remains browser-local. Google Drive access tokens stay in memory and are not written to Supabase; passwords and provider secrets are managed by their auth providers, not copied into app tables.
+#### Configure Resend for auth email
 
-Users can permanently delete a Supabase account from **Settings -> Profile**. The endpoint verifies the current session, removes account-owned share snapshots, then deletes the Supabase Auth user (which cascades its cloud project and file rows). Matching cached cloud projects are removed from the current browser. Offline-only local projects and the separate Firebase/Google Drive identity and files are not deleted.
+Supabase remains the identity provider and generates/verifies confirmation, sign-in, and recovery links. PaperBuild's server sends those messages directly through the Resend API; Supabase's built-in email sender and SMTP settings are not used by these flows.
+
+1. Verify `kaoushikjoy.tech` in Resend and create an API key with permission to send email.
+2. Set these **server-side** environment variables in `.env` for local development and in Vercel's Environment Variables for production:
+   ```env
+   EMAIL_PROVIDER=resend
+   RESEND_EMAIL_API_KEY=your_resend_api_key
+   EMAIL_FROM="PaperBuild <noreply@kaoushikjoy.tech>"
+   SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
+   APP_URL=https://your-deployed-site.example
+   ```
+   Never use a `VITE_` prefix for either key. The service-role key is required server-side to generate Supabase Auth links.
+3. Add the exact `APP_URL` origin to Supabase **Authentication -> URL Configuration -> Redirect URLs**, and set it as the **Site URL**.
+4. Redeploy after setting Vercel environment variables. Signup confirmation, sign-in-link resend, and password recovery email sends use `POST /api/auth/*`; delivery failures are reported in the app rather than silently falling back to Supabase email.
+
+The sender defaults to `PaperBuild <noreply@kaoushikjoy.tech>`. To add or switch providers, implement the `EmailProvider` contract and add its factory to the provider registry in `server/services/emailProvider.ts`; the auth screens and Supabase link-generation flow remain unchanged.
+
+Signed-in project metadata, source files, each project's share settings, and the default compiler preference are synchronized to Supabase. Share permissions are set per project. Offline mode remains browser-local. The Google Drive refresh token is encrypted on the server before storage in a Supabase table unavailable to browser roles. Short-lived Google access tokens remain in memory only and are never stored in browser storage or Supabase.
+
+Users can permanently delete a Supabase account from **Settings -> Profile**. The endpoint verifies the current session, removes account-owned share snapshots, then deletes the Supabase Auth user (which cascades its cloud project, file, and Drive connection rows). Matching cached cloud projects are removed from the current browser. Offline-only local projects and Drive files themselves are not deleted.
 
 ### Google Drive Sync
 
-Google Drive is a separate, optional connection through Firebase Auth, requesting only the least-privilege `VITE_GOOGLE_DRIVE_SCOPE` (`https://www.googleapis.com/auth/drive.file`). The app's primary Google login is handled by Supabase Auth:
-- Access tokens are cached strictly in memory (never written to `localStorage` or `sessionStorage`).
-- Configure `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID` in `.env`, enable Google Sign-In in Firebase Authentication, and enable the Google Drive API in your Google Cloud Console.
-- For Vercel, set those `VITE_FIREBASE_*` values in the project's Environment Variables for the deployments you use, then redeploy (Vite embeds them at build time).
-- In Firebase Console, add the deployed hostname (without `https://`) under **Authentication -> Settings -> Authorized domains**. Enable the Google provider under **Authentication -> Sign-in method**. Add each production or preview hostname that should support sign-in.
-- In Google Cloud, add Firebase's handler URL (`https://<your-firebase-auth-domain>/__/auth/handler`) to the authorized redirect URIs for Firebase's OAuth client.
-- Firebase and Supabase can use separate Google OAuth clients. The Firebase popup is used only when the user connects Google Drive.
+Google Drive is linked to the signed-in Supabase account through a server-side Google OAuth authorization-code flow. This lets users reconnect from another device without storing refresh tokens in the browser:
+
+1. Enable the Google Drive API and configure the Google OAuth consent screen in Google Cloud. Use a **Web application** OAuth client and allow the least-privilege `https://www.googleapis.com/auth/drive.file` scope.
+2. Add the exact callback URI `https://your-site.example/api/drive/oauth/callback` to the OAuth client's authorized redirect URIs. Set `GOOGLE_DRIVE_OAUTH_REDIRECT_URI` to that same URL; local development can use `http://localhost:3000/api/drive/oauth/callback`.
+3. Configure these **server-only** environment variables locally and in Vercel:
+   ```env
+   GOOGLE_DRIVE_OAUTH_CLIENT_ID=your_web_client_id
+   GOOGLE_DRIVE_OAUTH_CLIENT_SECRET=your_web_client_secret
+   GOOGLE_DRIVE_OAUTH_REDIRECT_URI=https://your-site.example/api/drive/oauth/callback
+   DRIVE_TOKEN_ENCRYPTION_KEY=base64_encoded_32_byte_key
+   APP_URL=https://your-site.example
+   SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
+   ```
+   Generate an encryption key with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"`. Back it up securely; losing it prevents decrypting stored Drive connections. Never prefix these secrets with `VITE_`.
+4. Run the latest `supabase/schema.sql` in the matching Supabase project. Drive refresh tokens are encrypted with AES-256-GCM and stored in tables with RLS enabled and no browser-role grants. The browser only receives short-lived access tokens in memory.
+5. Redeploy after setting Vercel variables. Users must sign in to their PaperBuild account and click **Connect Google Drive** once per Google account. Future sessions/devices refresh access server-side. **Settings -> Profile -> Disconnect** removes the saved connection and asks Google to revoke it. Account deletion also removes the saved Drive grant and attempts Google revocation; if Google does not confirm revocation, PaperBuild tells the user to remove its permission from their Google Account.
+
+Firebase remains separate for Firebase identity and legacy shared-link compatibility; it does not store or refresh Drive OAuth credentials.
 
 ### Dockerized TeX Live Compilation (Full Package Support)
 
@@ -236,6 +272,9 @@ Each compilation runs in an isolated container (`--network none`, `--read-only`,
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Health check returning `{ ok, service, timestamp }`. |
+| `POST` | `/api/auth/signup` | Generates a Supabase signup link and sends it through the configured email provider. |
+| `POST` | `/api/auth/sign-in-link` | Generates a one-time Supabase sign-in link and sends it through the configured email provider. |
+| `POST` | `/api/auth/password-reset` | Generates a Supabase password-recovery link and sends it through the configured email provider. |
 | `GET` | `/api/agent/providers` | Returns configured status and default model for each AI provider. |
 | `POST` | `/api/agent/step` | Server-Sent Events (SSE) endpoint streaming AI status, tool calls, patch ops, and replies. |
 | `POST` | `/api/compile` | Compiles submitted project files via Docker TeX Live or built-in compiler and returns base64 PDF + diagnostics. |

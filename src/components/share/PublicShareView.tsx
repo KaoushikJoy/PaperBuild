@@ -146,7 +146,7 @@ export function PublicShareView({
         if (res.session?.user) {
           await onSupabaseAuthenticated(res.session.user);
         } else {
-          setAuthInfo(`Verification email sent to ${email.trim()}. Confirm your account, then sign in.`);
+          setAuthInfo(`If registration can proceed, a verification email will be sent to ${email.trim()}.`);
         }
       }
     } catch (err) {
