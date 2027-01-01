@@ -697,9 +697,19 @@ export const useIdeStore = create<IdeState>((set, get) => ({
 
   bootstrapWorkspace: async (landingPage = 'projects') => {
     const supaUser = get().supabaseUser;
-    let projects = supaUser
-      ? await syncWorkspaceWithSupabase(supaUser.id)
-      : await vfs.listProjects();
+    let projects: ProjectMeta[];
+    let syncError: unknown = null;
+    try {
+      projects = supaUser
+        ? await syncWorkspaceWithSupabase(supaUser.id)
+        : await vfs.listProjects();
+    } catch (error) {
+      // Cloud load failed — fall back to the local workspace so the user's
+      // projects (including the default one) still show up, and surface the
+      // error as a notice instead of an empty screen.
+      syncError = error;
+      projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
+    }
 
     if (projects.length === 0) {
       const id = crypto.randomUUID();
@@ -719,10 +729,17 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         await vfs.writeFile(id, f.path, f.content, 'text');
       }
       await ensureGitRepo(id);
+      let starterToShow = starter;
       if (supaUser) {
-        await pushProjectToSupabase(supaUser.id, starter);
+        try {
+          await pushProjectToSupabase(supaUser.id, starter);
+        } catch (error) {
+          console.error('Could not push the default project to Supabase:', error);
+          starterToShow = { ...starter, cloudSyncIssue: 'cloud-sync-failed' };
+          await vfs.saveProject(starterToShow);
+        }
       }
-      projects = [starter];
+      projects = [starterToShow];
     }
 
     const counts: Record<string, number> = {};
@@ -732,6 +749,14 @@ export const useIdeStore = create<IdeState>((set, get) => ({
     }
 
     set({ projects, projectFileCounts: counts, currentPage: landingPage });
+    if (syncError) {
+      set({ authNotice: `Supabase cloud storage failed: ${getWorkspaceLoadErrorMessage(syncError)}` });
+    } else if (projects.some((p) => p.cloudSyncIssue === 'cloud-sync-failed')) {
+      set({
+        authNotice:
+          'Some projects are saved only on this device because Supabase rejected cloud sync. Re-apply the latest supabase/schema.sql in your Supabase SQL Editor, then reload.',
+      });
+    }
     if (landingPage === 'editor' && projects[0]) {
       const targetId = get().activeProject?.id ?? projects[0].id;
       await get().switchProject(targetId);
@@ -782,7 +807,18 @@ Begin drafting your manuscript in PaperBuild.
     await ensureGitRepo(id);
 
     if (supaUser) {
-      await pushProjectToSupabase(supaUser.id, project);
+      try {
+        await pushProjectToSupabase(supaUser.id, project);
+      } catch (error) {
+        console.error(`Could not push new project "${project.name}" to Supabase:`, error);
+        await vfs.saveProject({ ...project, cloudSyncIssue: 'cloud-sync-failed' });
+        set({
+          authNotice:
+            error instanceof Error
+              ? `${error.message} The project was saved on this device only and will sync after the database fix is applied.`
+              : 'The project was saved on this device only; cloud sync failed.',
+        });
+      }
     }
 
     const projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
@@ -1099,7 +1135,21 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.importZip(project.id, file);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await pushProjectToSupabase(supaUser.id, project);
+      try {
+        await pushProjectToSupabase(supaUser.id, project);
+        if (project.cloudSyncIssue === 'cloud-sync-failed') {
+          await vfs.saveProject({ ...project, cloudSyncIssue: undefined });
+        }
+      } catch (error) {
+        console.error(`Could not push imported project "${project.name}" to Supabase:`, error);
+        await vfs.saveProject({ ...project, cloudSyncIssue: 'cloud-sync-failed' });
+        set({
+          authNotice:
+            error instanceof Error
+              ? `${error.message} The imported files were saved on this device only.`
+              : 'Imported files were saved on this device only; cloud sync failed.',
+        });
+      }
     }
     await get().refreshFiles();
     await get().refreshGit();

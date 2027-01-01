@@ -244,6 +244,14 @@ grant select, insert, update, delete
   on table public.projects, public.project_files
   to authenticated;
 
+-- service_role bypasses RLS but still needs table privileges; without these
+-- every server-side read/write on projects/project_files fails with 42501.
+grant usage on schema public to service_role;
+grant select, insert, update, delete
+  on table public.projects, public.project_files
+  to service_role;
+grant select on table public.project_shares to service_role;
+
 drop policy if exists "Users can view their own projects" on public.projects;
 drop policy if exists "Users can view projects shared with them" on public.projects;
 create policy "Users can view projects shared with them"

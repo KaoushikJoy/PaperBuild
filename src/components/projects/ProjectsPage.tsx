@@ -289,6 +289,15 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
                         className="min-w-0 flex-1 text-left"
                       >
                         <div className="text-sm font-semibold text-[#FAFAFA] truncate">{project.name}</div>
+                        {project.cloudSyncIssue === 'cloud-sync-failed' && (
+                          <div
+                            className="mt-1 text-[11px] leading-relaxed text-amber-300"
+                            role="status"
+                          >
+                            Saved only on this device — Supabase rejected cloud sync. Re-apply the latest
+                            supabase/schema.sql in the Supabase SQL Editor, then reload to retry sync.
+                          </div>
+                        )}
                         {project.cloudSyncIssue === 'project-id-conflict' && (
                           <div
                             className="mt-1 text-[11px] leading-relaxed text-amber-300"

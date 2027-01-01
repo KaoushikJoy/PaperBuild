@@ -45,12 +45,31 @@ export interface ProjectShareMember {
 }
 
 class SupabaseProjectIdConflictError extends Error {
-  constructor(projectName: string, databaseMessage: string) {
+  constructor(projectName: string) {
     super(
-      `Supabase rejected saving "${projectName}" (${databaseMessage}). Check the projects table INSERT/UPDATE RLS policies and signed-in owner. If this ID belongs to another account, it cannot be claimed by importing the project again.`
+      `Supabase rejected saving "${projectName}": a project with this ID already exists under another account, so it cannot be claimed by this account.`
     );
     this.name = 'SupabaseProjectIdConflictError';
   }
+}
+
+/**
+ * Map a projects-table write error to an actionable message. A 42501 here
+ * means the signed-in account has no working INSERT/UPDATE RLS policy in the
+ * live database — that is a database configuration problem (fix by re-running
+ * supabase/schema.sql), NOT an ID ownership conflict, so it must not be
+ * treated as one.
+ */
+function mapProjectWriteError(error: { code?: string; message: string }, projectName: string): Error {
+  if (error.code === '42501') {
+    return new Error(
+      `Supabase rejected saving "${projectName}": your account cannot INSERT/UPDATE rows in the "projects" table (row-level security). Re-apply the latest supabase/schema.sql in the Supabase SQL Editor, then reload. (${error.message})`
+    );
+  }
+  if (error.code === '23502' && error.message.includes('owner_id')) {
+    return new Error('Apply the latest supabase/schema.sql so project ownership defaults to the signed-in Supabase user.');
+  }
+  return error instanceof Error ? error : new Error(error.message);
 }
 
 function requireSupabase() {
@@ -119,7 +138,7 @@ async function fetchSupabaseProjects(ownerId: string): Promise<ProjectMeta[]> {
 
 export async function upsertSupabaseProject(project: ProjectMeta, ownerId: string): Promise<void> {
   const client = requireSupabase();
-  const { error } = await client.from('projects').upsert({
+  const row = {
     id: project.id,
     owner_id: ownerId,
     name: project.name,
@@ -134,20 +153,31 @@ export async function upsertSupabaseProject(project: ProjectMeta, ownerId: strin
     share_allow_download: project.shareAllowDownload ?? true,
     created_at: new Date(project.createdAt).toISOString(),
     updated_at: new Date(project.updatedAt).toISOString(),
-  });
-  if (error) {
-    if (error.code === '42501') {
-      if (/row-level security policy/i.test(error.message)) {
-        throw new SupabaseProjectIdConflictError(project.name, error.message);
-      }
-      throw new Error(
-        `Supabase denied access to project "${project.name}". Check that the signed-in account has access and that the projects table grants and RLS policies are correct. If this project ID belongs to another account, reapplying the schema will not transfer ownership.`
-      );
-    }
-    if (error.code === '23502' && error.message.includes('owner_id')) {
-      throw new Error('Apply the latest supabase/schema.sql so project ownership defaults to the signed-in Supabase user.');
-    }
-    throw error;
+  };
+
+  // Insert first, update only on a primary-key clash. A plain INSERT either
+  // succeeds, fails RLS (broken/missing INSERT policy in the live database —
+  // surfaced as a configuration error, not an ownership conflict), or raises
+  // 23505 because this ID already exists. Only then do we update, and only
+  // if the row is actually ours; zero updated rows after a clash means the
+  // ID belongs to another account.
+  const { error: insertError } = await client.from('projects').insert(row);
+  if (!insertError) return;
+  if (insertError.code !== '23505') {
+    throw mapProjectWriteError(insertError, project.name);
+  }
+
+  const { data, error: updateError } = await client
+    .from('projects')
+    .update(row)
+    .eq('id', project.id)
+    .eq('owner_id', ownerId)
+    .select('id');
+  if (updateError) {
+    throw mapProjectWriteError(updateError, project.name);
+  }
+  if (!data || data.length === 0) {
+    throw new SupabaseProjectIdConflictError(project.name);
   }
 }
 
@@ -276,7 +306,11 @@ export async function syncWorkspaceWithSupabase(ownerId: string): Promise<Projec
             cloudSyncIssue: undefined,
           };
     await vfs.saveProject(projectToSave);
-    await hydrateProjectFromSupabase(rp.id);
+    try {
+      await hydrateProjectFromSupabase(rp.id);
+    } catch (error) {
+      console.error(`Failed to hydrate project files for "${rp.name}" from Supabase:`, error);
+    }
   }
 
   for (const lp of localProjects) {
@@ -289,7 +323,14 @@ export async function syncWorkspaceWithSupabase(ownerId: string): Promise<Projec
       await pushProjectContentsToSupabase(lp, ownerId);
       await vfs.saveProject({ ...lp, ownerId, shareRole: 'owner', cloudSyncIssue: undefined });
     } catch (error) {
-      if (!(error instanceof SupabaseProjectIdConflictError)) throw error;
+      if (!(error instanceof SupabaseProjectIdConflictError)) {
+        // Genuine cloud-sync failure (e.g. broken live RLS policy). Keep the
+        // project visible and local-only, and retry on the next sync instead
+        // of aborting the whole sign-in and hiding every project.
+        console.error(`Cloud sync failed for "${lp.name}":`, error);
+        await vfs.saveProject({ ...lp, ownerId, shareRole: 'owner', cloudSyncIssue: 'cloud-sync-failed' });
+        continue;
+      }
       // This ID already exists in Supabase under another account, so it can
       // never be claimed as-is. Keep the local content, but re-save it under
       // a fresh ID owned by the signed-in account instead of leaving a
@@ -305,7 +346,12 @@ export async function syncWorkspaceWithSupabase(ownerId: string): Promise<Projec
         lastSyncedAt: undefined,
       };
       await vfs.rekeyProject(lp.id, rekeyed);
-      await pushProjectContentsToSupabase(rekeyed, ownerId);
+      try {
+        await pushProjectContentsToSupabase(rekeyed, ownerId);
+      } catch (rekeyError) {
+        console.error(`Cloud sync failed for re-saved project "${rekeyed.name}":`, rekeyError);
+        await vfs.saveProject({ ...rekeyed, cloudSyncIssue: 'cloud-sync-failed' });
+      }
     }
   }
 
