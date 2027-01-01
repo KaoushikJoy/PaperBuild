@@ -130,6 +130,38 @@ class VirtualFileSystem {
     });
   }
 
+  /**
+   * Move a project (metadata + every file entry, including .git) to a new ID
+   * in a single transaction. Used when a local copy's ID already belongs to a
+   * different Supabase account: the content is kept, but under a fresh ID the
+   * signed-in account actually owns, so it can sync and be deleted normally.
+   */
+  async rekeyProject(oldProjectId: string, newMeta: ProjectMeta): Promise<void> {
+    const db = await this.getDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_ENTRIES, STORE_PROJECTS], 'readwrite');
+      const entryStore = tx.objectStore(STORE_ENTRIES);
+      const projectStore = tx.objectStore(STORE_PROJECTS);
+      const req = entryStore.index('by_project').getAll(oldProjectId);
+      req.onsuccess = () => {
+        for (const entry of req.result as VfsEntry[]) {
+          entryStore.delete(entry.key);
+          entryStore.put({
+            ...entry,
+            key: this.entryKey(newMeta.id, entry.path),
+            projectId: newMeta.id,
+          });
+        }
+        projectStore.delete(oldProjectId);
+        projectStore.put(newMeta);
+      };
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Project rekey was aborted.'));
+    });
+  }
+
   async listAllRawEntries(projectId: string): Promise<VfsEntry[]> {
     const db = await this.getDb();
     return new Promise((resolve, reject) => {

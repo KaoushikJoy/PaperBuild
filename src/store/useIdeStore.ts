@@ -334,6 +334,21 @@ function getWorkspaceLoadErrorMessage(error: unknown): string {
   return [message, code ? `(${code})` : '', hint ? `Hint: ${hint}` : ''].filter(Boolean).join(' ');
 }
 
+/**
+ * IndexedDB is shared by every account that signs in on this browser, so a
+ * raw vfs.listProjects() can contain another account's cached projects.
+ * When signed in, only show unowned (offline-created), own, and shared
+ * projects — never a different account's copy. This stops deleted/other-
+ * account projects from "coming back" after create/rename/delete actions
+ * reload the local list.
+ */
+function visibleLocalProjects(list: ProjectMeta[], userId: string | null): ProjectMeta[] {
+  if (!userId) return list;
+  return list.filter(
+    (p) => !p.ownerId || p.ownerId === userId || p.shareRole === 'viewer' || p.shareRole === 'editor'
+  );
+}
+
 export const useIdeStore = create<IdeState>((set, get) => ({
   isCheckingAuth: true,
   needsAuth: true,
@@ -647,12 +662,27 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       confirmLabel: 'Delete Project',
       destructive: true,
       onConfirm: async () => {
-        await vfs.deleteProject(projectId);
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          await deleteSupabaseProject(supaUser.id, projectId);
+          try {
+            // Delete the cloud row first. It only matches rows owned by the
+            // signed-in account, so deleting another account's leftover
+            // local copy is a harmless no-op there. If this throws, keep the
+            // local copy and tell the user instead of silently resurrecting
+            // the project from Supabase on the next refresh.
+            await deleteSupabaseProject(supaUser.id, projectId);
+          } catch (error) {
+            set({
+              authNotice:
+                error instanceof Error
+                  ? `Could not delete "${target.name}" from Supabase: ${error.message} The project was kept locally — try again.`
+                  : `Could not delete "${target.name}" from Supabase. The project was kept locally — try again.`,
+            });
+            return;
+          }
         }
-        const projects = await vfs.listProjects();
+        await vfs.deleteProject(projectId);
+        const projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
         const counts = { ...get().projectFileCounts };
         delete counts[projectId];
         set((s) => ({
@@ -755,7 +785,7 @@ Begin drafting your manuscript in PaperBuild.
       await pushProjectToSupabase(supaUser.id, project);
     }
 
-    const projects = await vfs.listProjects();
+    const projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
     set((s) => ({
       projects,
       projectFileCounts: { ...s.projectFileCounts, [id]: 1 },
@@ -813,7 +843,7 @@ Begin drafting your manuscript in PaperBuild.
     if (supaUser) {
       await upsertSupabaseProject(updated, supaUser.id);
     }
-    const projects = await vfs.listProjects();
+    const projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
     set({ activeProject: updated, projects });
     scheduleSyncDebounced(get);
   },
@@ -1774,7 +1804,7 @@ Begin drafting your manuscript in PaperBuild.
       await pushProjectToSupabase(supaUser.id, updated);
     }
 
-    const projects = await vfs.listProjects();
+    const projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
     set((s) => ({
       projects,
       activeProject: s.activeProject?.id === projectId ? updated : s.activeProject,
@@ -1853,7 +1883,7 @@ Begin drafting your manuscript in PaperBuild.
       await pushProjectToSupabase(supaUser.id, cloned);
     }
 
-    const projects = await vfs.listProjects();
+    const projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
     const counts = { ...get().projectFileCounts, [id]: files.length };
     set((s) => ({
       projects,

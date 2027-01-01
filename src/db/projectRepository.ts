@@ -280,23 +280,40 @@ export async function syncWorkspaceWithSupabase(ownerId: string): Promise<Projec
   }
 
   for (const lp of localProjects) {
-    if (
-      !remoteMap.has(lp.id) &&
-      (!lp.ownerId || lp.ownerId === ownerId) &&
-      lp.cloudSyncIssue !== 'project-id-conflict'
-    ) {
-      try {
-        await pushProjectContentsToSupabase(lp, ownerId);
-        await vfs.saveProject({ ...lp, ownerId, shareRole: 'owner', cloudSyncIssue: undefined });
-      } catch (error) {
-        if (!(error instanceof SupabaseProjectIdConflictError)) throw error;
-        await vfs.saveProject({ ...lp, cloudSyncIssue: 'project-id-conflict' });
-      }
+    // Skip projects already handled above, and local copies cached from a
+    // different account on this shared browser. Those stay in IndexedDB for
+    // their owner account but are never pushed (or shown) for this account.
+    if (remoteMap.has(lp.id)) continue;
+    if (lp.ownerId && lp.ownerId !== ownerId) continue;
+    try {
+      await pushProjectContentsToSupabase(lp, ownerId);
+      await vfs.saveProject({ ...lp, ownerId, shareRole: 'owner', cloudSyncIssue: undefined });
+    } catch (error) {
+      if (!(error instanceof SupabaseProjectIdConflictError)) throw error;
+      // This ID already exists in Supabase under another account, so it can
+      // never be claimed as-is. Keep the local content, but re-save it under
+      // a fresh ID owned by the signed-in account instead of leaving a
+      // permanently-flagged local zombie that reappears on every refresh.
+      const rekeyed: ProjectMeta = {
+        ...lp,
+        id: crypto.randomUUID(),
+        ownerId,
+        shareRole: 'owner',
+        cloudSyncIssue: undefined,
+        // Drive linkage (if any) belonged to the other account's row.
+        driveFolderId: undefined,
+        lastSyncedAt: undefined,
+      };
+      await vfs.rekeyProject(lp.id, rekeyed);
+      await pushProjectContentsToSupabase(rekeyed, ownerId);
     }
   }
 
+  // Only this account's projects (plus ones shared with it) are visible.
+  // Unowned local projects were stamped/pushed above; another account's
+  // cached copies must not leak into this account's project list.
   return (await vfs.listProjects()).filter(
-    (project) => !project.ownerId || project.ownerId === ownerId || remoteMap.has(project.id)
+    (project) => project.ownerId === ownerId || remoteMap.has(project.id)
   );
 }
 
