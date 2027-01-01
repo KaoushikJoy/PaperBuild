@@ -811,7 +811,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await upsertSupabaseProject(updated);
+      await upsertSupabaseProject(updated, supaUser.id);
     }
     const projects = await vfs.listProjects();
     set({ activeProject: updated, projects });
@@ -829,7 +829,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await upsertSupabaseProject(updated);
+      await upsertSupabaseProject(updated, supaUser.id);
     }
     set({ activeProject: updated });
     await get().compileProject();
@@ -846,7 +846,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await upsertSupabaseProject(updated);
+      await upsertSupabaseProject(updated, supaUser.id);
     }
     set({ activeProject: updated });
     await get().compileProject();
@@ -1810,7 +1810,7 @@ Begin drafting your manuscript in PaperBuild.
         await vfs.saveProject(updated);
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          await upsertSupabaseProject(updated);
+          await upsertSupabaseProject(updated, supaUser.id);
         }
         set((s) => ({
           activeProject: s.activeProject?.id === project.id ? updated : s.activeProject,

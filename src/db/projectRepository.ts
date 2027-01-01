@@ -117,10 +117,11 @@ async function fetchSupabaseProjects(ownerId: string): Promise<ProjectMeta[]> {
   );
 }
 
-export async function upsertSupabaseProject(project: ProjectMeta): Promise<void> {
+export async function upsertSupabaseProject(project: ProjectMeta, ownerId: string): Promise<void> {
   const client = requireSupabase();
   const { error } = await client.from('projects').upsert({
     id: project.id,
+    owner_id: ownerId,
     name: project.name,
     slug: project.slug,
     root_file: project.rootFile,
@@ -228,12 +229,12 @@ async function hydrateProjectFromSupabase(projectId: string): Promise<void> {
   }
 }
 
-async function pushProjectContentsToSupabase(project: ProjectMeta): Promise<void> {
+async function pushProjectContentsToSupabase(project: ProjectMeta, ownerId: string): Promise<void> {
   if (project.shareRole === 'viewer') {
     throw new Error('This project is shared with you as view-only.');
   }
   if (!project.shareRole || project.shareRole === 'owner') {
-    await upsertSupabaseProject(project);
+    await upsertSupabaseProject(project, ownerId);
   }
   const entries = await vfs.listFiles(project.id, false);
   for (const e of entries) {
@@ -251,7 +252,7 @@ async function pushProjectContentsToSupabase(project: ProjectMeta): Promise<void
 
 export async function pushProjectToSupabase(ownerId: string, project: ProjectMeta): Promise<void> {
   await assertSupabaseOwner(ownerId);
-  await pushProjectContentsToSupabase(project);
+  await pushProjectContentsToSupabase(project, ownerId);
 }
 
 export async function syncWorkspaceWithSupabase(ownerId: string): Promise<ProjectMeta[]> {
@@ -285,7 +286,7 @@ export async function syncWorkspaceWithSupabase(ownerId: string): Promise<Projec
       lp.cloudSyncIssue !== 'project-id-conflict'
     ) {
       try {
-        await pushProjectContentsToSupabase(lp);
+        await pushProjectContentsToSupabase(lp, ownerId);
         await vfs.saveProject({ ...lp, ownerId, shareRole: 'owner', cloudSyncIssue: undefined });
       } catch (error) {
         if (!(error instanceof SupabaseProjectIdConflictError)) throw error;
