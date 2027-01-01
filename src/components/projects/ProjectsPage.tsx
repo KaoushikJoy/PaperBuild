@@ -294,8 +294,8 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
                             className="mt-1 text-[11px] leading-relaxed text-amber-300"
                             role="status"
                           >
-                            Cloud sync blocked: this ID may belong to another account. Reapplying SQL will not
-                            transfer ownership. Export as ZIP and import it as a new project.
+                            Cloud sync was rejected by Supabase RLS. Check the projects INSERT/UPDATE policies and
+                            signed-in account; importing another copy will not bypass a policy rejection.
                           </div>
                         )}
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#A1A1AA] tabular-nums">

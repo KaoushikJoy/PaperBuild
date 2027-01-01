@@ -45,9 +45,9 @@ export interface ProjectShareMember {
 }
 
 class SupabaseProjectIdConflictError extends Error {
-  constructor(projectName: string) {
+  constructor(projectName: string, databaseMessage: string) {
     super(
-      `Supabase blocked saving "${projectName}" because its project ID conflicts with an inaccessible row or its RLS insert policy rejected it. Reapplying the schema cannot transfer ownership. Sign in to the account that owns the project, or export it as ZIP and import it as a new project.`
+      `Supabase rejected saving "${projectName}" (${databaseMessage}). Check the projects table INSERT/UPDATE RLS policies and signed-in owner. If this ID belongs to another account, it cannot be claimed by importing the project again.`
     );
     this.name = 'SupabaseProjectIdConflictError';
   }
@@ -138,7 +138,7 @@ export async function upsertSupabaseProject(project: ProjectMeta, ownerId: strin
   if (error) {
     if (error.code === '42501') {
       if (/row-level security policy/i.test(error.message)) {
-        throw new SupabaseProjectIdConflictError(project.name);
+        throw new SupabaseProjectIdConflictError(project.name, error.message);
       }
       throw new Error(
         `Supabase denied access to project "${project.name}". Check that the signed-in account has access and that the projects table grants and RLS policies are correct. If this project ID belongs to another account, reapplying the schema will not transfer ownership.`

@@ -414,7 +414,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       const message = getWorkspaceLoadErrorMessage(err);
       set({
         isCheckingAuth: false,
-        needsAuth: true,
+        needsAuth: false,
         authNotice: `Supabase cloud storage failed: ${message}`,
         syncState: 'ERROR',
         syncMessage: 'Supabase cloud load failed',
