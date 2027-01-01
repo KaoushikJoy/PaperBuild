@@ -653,7 +653,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       : await vfs.listProjects();
 
     if (projects.length === 0) {
-      const id = crypto.randomUUID().slice(0, 8);
+      const id = crypto.randomUUID();
       const now = Date.now();
       const starter: ProjectMeta = {
         id,
@@ -691,7 +691,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
 
   createProject: async (name, openEditor = true) => {
     const clean = name.trim() || 'Untitled Paper';
-    const id = crypto.randomUUID().slice(0, 8);
+    const id = crypto.randomUUID();
     const now = Date.now();
     const supaUser = get().supabaseUser;
     const project: ProjectMeta = {
@@ -1807,7 +1807,7 @@ Begin drafting your manuscript in PaperBuild.
   },
 
   cloneSharedProjectToWorkspace: async (projectInfo, files) => {
-    const id = crypto.randomUUID().slice(0, 8);
+    const id = crypto.randomUUID();
     const now = Date.now();
     const copyName = `${projectInfo.name} (Copy)`;
     const supaUser = get().supabaseUser;

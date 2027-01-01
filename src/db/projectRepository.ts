@@ -44,6 +44,15 @@ export interface ProjectShareMember {
   createdAt: number;
 }
 
+class SupabaseProjectIdConflictError extends Error {
+  constructor(projectName: string) {
+    super(
+      `Supabase blocked saving "${projectName}" because its project ID conflicts with an inaccessible row or its RLS insert policy rejected it. Reapplying the schema cannot transfer ownership. Sign in to the account that owns the project, or export it as ZIP and import it as a new project.`
+    );
+    this.name = 'SupabaseProjectIdConflictError';
+  }
+}
+
 function requireSupabase() {
   if (!supabase || !isSupabaseConfigured) {
     throw new Error('Supabase cloud storage is not configured.');
@@ -127,8 +136,11 @@ export async function upsertSupabaseProject(project: ProjectMeta): Promise<void>
   });
   if (error) {
     if (error.code === '42501') {
+      if (/row-level security policy/i.test(error.message)) {
+        throw new SupabaseProjectIdConflictError(project.name);
+      }
       throw new Error(
-        `Supabase denied access to project "${project.name}". Apply the latest supabase/schema.sql. If this local project was synced under another Supabase account, its ID may already belong to that account.`
+        `Supabase denied access to project "${project.name}". Check that the signed-in account has access and that the projects table grants and RLS policies are correct. If this project ID belongs to another account, reapplying the schema will not transfer ownership.`
       );
     }
     if (error.code === '23502' && error.message.includes('owner_id')) {
@@ -260,14 +272,25 @@ export async function syncWorkspaceWithSupabase(ownerId: string): Promise<Projec
             ownerEmail: rp.ownerEmail,
             ownerName: rp.ownerName,
             shareRole: rp.shareRole,
+            cloudSyncIssue: undefined,
           };
     await vfs.saveProject(projectToSave);
     await hydrateProjectFromSupabase(rp.id);
   }
 
   for (const lp of localProjects) {
-    if (!remoteMap.has(lp.id) && (!lp.ownerId || lp.ownerId === ownerId)) {
-      await pushProjectContentsToSupabase(lp);
+    if (
+      !remoteMap.has(lp.id) &&
+      (!lp.ownerId || lp.ownerId === ownerId) &&
+      lp.cloudSyncIssue !== 'project-id-conflict'
+    ) {
+      try {
+        await pushProjectContentsToSupabase(lp);
+        await vfs.saveProject({ ...lp, ownerId, shareRole: 'owner', cloudSyncIssue: undefined });
+      } catch (error) {
+        if (!(error instanceof SupabaseProjectIdConflictError)) throw error;
+        await vfs.saveProject({ ...lp, cloudSyncIssue: 'project-id-conflict' });
+      }
     }
   }
 

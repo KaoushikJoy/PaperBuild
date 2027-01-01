@@ -166,6 +166,7 @@ export interface ProjectMeta {
   shareAccess?: ShareAccessLevel;
   shareAllowDownload?: boolean;
   shareManageSecret?: string;
+  cloudSyncIssue?: 'project-id-conflict';
   createdAt: number;
   updatedAt: number;
 }

@@ -289,6 +289,15 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
                         className="min-w-0 flex-1 text-left"
                       >
                         <div className="text-sm font-semibold text-[#FAFAFA] truncate">{project.name}</div>
+                        {project.cloudSyncIssue === 'project-id-conflict' && (
+                          <div
+                            className="mt-1 text-[11px] leading-relaxed text-amber-300"
+                            role="status"
+                          >
+                            Cloud sync blocked: this ID may belong to another account. Reapplying SQL will not
+                            transfer ownership. Export as ZIP and import it as a new project.
+                          </div>
+                        )}
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#A1A1AA] tabular-nums">
                           <span className="font-mono text-[#D4D4D8]">{project.rootFile}</span>
                           <span aria-hidden="true">·</span>
