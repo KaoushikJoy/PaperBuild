@@ -1,0 +1,9 @@
+FROM texlive/texlive:latest-small
+
+RUN groupadd -r texworker && useradd -r -g texworker -d /workspace texworker
+RUN mkdir -p /workspace /tmp && chown -R texworker:texworker /workspace /tmp
+
+WORKDIR /workspace
+USER texworker
+
+ENTRYPOINT ["latexmk"]

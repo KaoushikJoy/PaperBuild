@@ -1,0 +1,6 @@
+{
+  "name": "PaperBuild",
+  "description": "Local-first web LaTeX IDE with sandboxed TeX compilation, SyncTeX PDF preview, agentic AI editing with diff approval, Git version control, and Google Drive project sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

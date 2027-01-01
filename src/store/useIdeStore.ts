@@ -1,0 +1,1588 @@
+import type { User } from 'firebase/auth';
+import { create } from 'zustand';
+import { fetchAgentProviders, streamAgentStep } from '../agent/agentClient.ts';
+import {
+  deleteSupabaseFile,
+  deleteSupabaseProject,
+  pushProjectToSupabase,
+  syncWorkspaceWithSupabase,
+  upsertSupabaseFile,
+  upsertSupabaseProject,
+} from '../db/projectRepository.ts';
+import { signOutSupabase, type SupabaseUser } from '../db/supabaseAuth.ts';
+import { clearAccessToken, getAccessToken, logout } from '../drive/authClient.ts';
+import { DriveAuthError } from '../drive/driveClient.ts';
+import { loadSyncIndex, syncProjectWithDrive } from '../drive/syncEngine.ts';
+import {
+  commitAllChanges,
+  createPreAgentCheckpoint,
+  ensureGitRepo,
+  getGitHistory,
+  getGitStatus,
+  getUnifiedDiffAgainstHead,
+  readFileAtCommit,
+  rollbackToCommit,
+} from '../git/gitEngine.ts';
+import { applyInlineHunkDecision } from '../lib/inlineDiff.ts';
+import { STARTER_FILES, STARTER_PROJECT_NAME } from '../lib/starterProject.ts';
+import {
+  getDefaultShareAccessSetting,
+  publishProjectShareToServer,
+  setDefaultShareAccessSetting,
+} from '../share/shareClient.ts';
+import type {
+  AgentMessage,
+  AgentMode,
+  AgentProviderId,
+  AgentProviderInfo,
+  AgentToolTraceItem,
+  ChangeSet,
+  CompileFilePayload,
+  CompileResponse,
+  GitCommitInfo,
+  GitFileStatus,
+  ProjectMeta,
+  ProposedFileOp,
+  ShareAccessLevel,
+  SharedProjectFile,
+  SharedProjectLookupResponse,
+  SyncState,
+  TexEngine,
+} from '../shared/types.ts';
+import { isBinaryExtension, normalizeVfsPath, slugifyProjectName } from '../vfs/pathGuard.ts';
+import { base64ToUint8, uint8ToBase64, vfs, VfsEntry } from '../vfs/vfs.ts';
+
+type AuthView =
+  | 'signin'
+  | 'signup'
+  | 'verify-signup'
+  | 'forgot'
+  | 'verify-recovery'
+  | 'reset-password';
+
+type AppPage = 'projects' | 'editor';
+
+interface DiffPreviewState {
+  title: string;
+  path: string;
+  original: string;
+  modified: string;
+  language: string;
+  changeSetId?: string;
+  opId?: string;
+}
+
+interface ConfirmModalState {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  destructive?: boolean;
+  onConfirm: () => Promise<void> | void;
+}
+
+interface IdeState {
+  // Auth
+  isCheckingAuth: boolean;
+  needsAuth: boolean;
+  offlineMode: boolean;
+  authView: AuthView;
+  user: User | null;
+  supabaseUser: SupabaseUser | null;
+  accessToken: string | null;
+  authNotice: string | null;
+
+  // Navigation & Projects
+  currentPage: AppPage;
+  projects: ProjectMeta[];
+  projectFileCounts: Record<string, number>;
+  activeProject: ProjectMeta | null;
+  entries: VfsEntry[];
+  openTabs: string[];
+  activeTabPath: string | null;
+  dirtyPaths: Record<string, boolean>;
+  cursorJump: { file: string; line: number; timestamp: number } | null;
+
+  // Compilation & Preview
+  isCompiling: boolean;
+  compileResult: CompileResponse | null;
+  syncTexHighlight: { page: number; x: number; y: number; width: number; height: number; timestamp: number } | null;
+  showLogDrawer: boolean;
+  logTab: 'problems' | 'log';
+
+  // Git
+  gitStatuses: GitFileStatus[];
+  gitCommits: GitCommitInfo[];
+  gitUnifiedDiff: string;
+
+  // AI Agent
+  agentMode: AgentMode;
+  agentProvider: AgentProviderId;
+  agentModel: string;
+  agentProviders: AgentProviderInfo[];
+  agentMessages: AgentMessage[];
+  changeSets: ChangeSet[];
+  isAgentRunning: boolean;
+  agentStatusText: string;
+  agentAbortController: AbortController | null;
+
+  // Diff & Confirmation modals
+  diffPreview: DiffPreviewState | null;
+  confirmModal: ConfirmModalState | null;
+
+  // Sharing
+  shareModalProjectId: string | null;
+  defaultShareAccess: ShareAccessLevel;
+  showWorkspaceSettings: boolean;
+
+  // Drive Sync
+  syncState: SyncState;
+  syncMessage: string;
+  driveFolderUrl: string | null;
+
+  // Layout (at most one right pane open at a time: preview OR git)
+  showExplorer: boolean;
+  rightPane: 'preview' | 'git' | null;
+
+  // Actions
+  setAuthChecking: (checking: boolean) => void;
+  setAuthView: (view: AuthView) => void;
+  setSignedIn: (user: User, token: string, supaUser?: SupabaseUser | null) => Promise<void>;
+  setSupabaseSignedIn: (supaUser: SupabaseUser) => Promise<void>;
+  setPasswordRecoveryMode: () => void;
+  setSignedOut: () => void;
+  enterOfflineWorkspace: () => Promise<void>;
+  signOutUser: () => Promise<void>;
+  setAuthNotice: (msg: string | null) => void;
+
+  goToProjectsPage: () => Promise<void>;
+  openProjectInEditor: (projectId: string) => Promise<void>;
+  deleteProjectById: (projectId: string) => void;
+
+  bootstrapWorkspace: (landingPage?: AppPage) => Promise<void>;
+  createProject: (name: string, openEditor?: boolean) => Promise<void>;
+  switchProject: (projectId: string) => Promise<void>;
+  renameActiveProject: (name: string) => Promise<void>;
+  setProjectEngine: (engine: TexEngine) => Promise<void>;
+  setProjectRootFile: (rootFile: string) => Promise<void>;
+
+  refreshFiles: () => Promise<void>;
+  openFile: (path: string) => Promise<void>;
+  closeTab: (path: string) => void;
+  updateFileInMemory: (path: string, content: string) => Promise<void>;
+  saveAndCompile: () => Promise<void>;
+  createNewFile: (path: string, content?: string) => Promise<void>;
+  createNewFolder: (path: string) => Promise<void>;
+  renameVfsPath: (oldPath: string, newPath: string) => Promise<void>;
+  deleteVfsPath: (path: string) => void;
+  uploadAssetFiles: (fileList: FileList | File[]) => Promise<void>;
+  exportProjectZip: () => Promise<void>;
+  importProjectZip: (file: File) => Promise<void>;
+
+  compileProject: () => Promise<void>;
+  forwardSyncTex: (file: string, line: number) => Promise<void>;
+  inverseSyncTex: (page: number, x: number, y: number) => Promise<void>;
+  jumpToSource: (file: string, line: number) => Promise<void>;
+
+  refreshGit: () => Promise<void>;
+  commitGitChanges: (message: string) => Promise<void>;
+  rollbackGitCommit: (oid: string) => void;
+  openGitFileDiff: (path: string) => Promise<void>;
+
+  setAgentMode: (mode: AgentMode) => void;
+  setAgentProvider: (provider: AgentProviderId) => void;
+  setAgentModel: (model: string) => void;
+  loadAgentProviders: () => Promise<void>;
+  runAgentPrompt: (prompt: string) => Promise<void>;
+  stopAgentRun: () => void;
+  acceptChangeSetOp: (changeSetId: string, opId: string) => Promise<void>;
+  rejectChangeSetOp: (changeSetId: string, opId: string) => void;
+  resolveChangeSetHunk: (
+    changeSetId: string,
+    opId: string,
+    hunkIndex: number,
+    decision: 'accept' | 'reject'
+  ) => Promise<void>;
+  openOpDiff: (changeSetId: string, op: ProposedFileOp) => void;
+  rollbackPreAgent: (commitOid: string) => void;
+
+  syncDriveNow: () => Promise<void>;
+
+  setDiffPreview: (diff: DiffPreviewState | null) => void;
+  requestConfirm: (modal: ConfirmModalState) => void;
+  closeConfirm: () => void;
+  openShareModal: (projectId?: string) => void;
+  closeShareModal: () => void;
+  setShowWorkspaceSettings: (v: boolean) => void;
+  setDefaultShareAccess: (access: ShareAccessLevel) => void;
+  updateProjectShareSettings: (
+    projectId: string,
+    patch: { enabled: boolean; access: ShareAccessLevel; allowDownload: boolean; rotateToken?: boolean }
+  ) => Promise<ProjectMeta>;
+  syncActiveProjectShareSnapshot: () => Promise<void>;
+  cloneSharedProjectToWorkspace: (
+    projectInfo: NonNullable<SharedProjectLookupResponse['project']>,
+    files: SharedProjectFile[]
+  ) => Promise<void>;
+  setShowExplorer: (v: boolean) => void;
+  toggleRightPane: (pane: 'preview' | 'git') => void;
+  setShowLogDrawer: (v: boolean) => void;
+  setLogTab: (tab: 'problems' | 'log') => void;
+}
+
+let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let shareDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleSyncDebounced(get: () => IdeState) {
+  if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+  syncDebounceTimer = setTimeout(() => {
+    const state = get();
+    if (state.accessToken && !state.offlineMode) {
+      void state.syncDriveNow();
+    }
+  }, 1500);
+
+  if (shareDebounceTimer) clearTimeout(shareDebounceTimer);
+  shareDebounceTimer = setTimeout(() => {
+    const state = get();
+    if (state.activeProject?.shareEnabled) {
+      void state.syncActiveProjectShareSnapshot();
+    }
+  }, 1200);
+}
+
+async function buildCompilePayload(projectId: string): Promise<CompileFilePayload[]> {
+  const entries = await vfs.listFiles(projectId, false);
+  const files: CompileFilePayload[] = [];
+  for (const e of entries) {
+    if (e.type !== 'file') continue;
+    if (e.kind === 'binary') {
+      files.push({
+        path: e.path,
+        kind: 'binary',
+        content: uint8ToBase64(e.binaryContent ?? new Uint8Array(0)),
+      });
+    } else {
+      files.push({
+        path: e.path,
+        kind: 'text',
+        content: e.textContent ?? '',
+      });
+    }
+  }
+  return files;
+}
+
+export const useIdeStore = create<IdeState>((set, get) => ({
+  isCheckingAuth: true,
+  needsAuth: true,
+  offlineMode: false,
+  authView: 'signin',
+  user: null,
+  supabaseUser: null,
+  accessToken: null,
+  authNotice: null,
+
+  currentPage: 'projects',
+  projects: [],
+  projectFileCounts: {},
+  activeProject: null,
+  entries: [],
+  openTabs: [],
+  activeTabPath: null,
+  dirtyPaths: {},
+  cursorJump: null,
+
+  isCompiling: false,
+  compileResult: null,
+  syncTexHighlight: null,
+  showLogDrawer: false,
+  logTab: 'problems',
+
+  gitStatuses: [],
+  gitCommits: [],
+  gitUnifiedDiff: '',
+
+  agentMode: 'review',
+  agentProvider: 'gemini',
+  agentModel: '',
+  agentProviders: [],
+  agentMessages: [],
+  changeSets: [],
+  isAgentRunning: false,
+  agentStatusText: '',
+  agentAbortController: null,
+
+  diffPreview: null,
+  confirmModal: null,
+
+  shareModalProjectId: null,
+  defaultShareAccess: getDefaultShareAccessSetting(),
+  showWorkspaceSettings: false,
+
+  syncState: 'OFFLINE',
+  syncMessage: 'Local workspace',
+  driveFolderUrl: null,
+
+  showExplorer: true,
+  rightPane: 'preview',
+
+  setAuthChecking: (checking) => set({ isCheckingAuth: checking }),
+
+  setAuthView: (view) => set({ authView: view }),
+
+  setSignedIn: async (user, token, supaUser) => {
+    set((s) => ({
+      isCheckingAuth: false,
+      needsAuth: false,
+      offlineMode: false,
+      user,
+      supabaseUser: supaUser !== undefined ? supaUser : s.supabaseUser,
+      accessToken: token,
+      authNotice: null,
+      syncState: 'IDLE',
+      syncMessage: 'Connected to Google Drive',
+    }));
+    await get().bootstrapWorkspace('projects');
+    void get().syncDriveNow();
+  },
+
+  setSupabaseSignedIn: async (supaUser) => {
+    set((s) => ({
+      isCheckingAuth: false,
+      needsAuth: false,
+      offlineMode: false,
+      supabaseUser: supaUser,
+      authNotice: null,
+      syncState: s.accessToken ? 'IDLE' : 'OFFLINE',
+      syncMessage: s.accessToken ? s.syncMessage : 'Supabase DB connected',
+    }));
+    await get().bootstrapWorkspace('projects');
+  },
+
+  setPasswordRecoveryMode: () => {
+    set({
+      isCheckingAuth: false,
+      needsAuth: true,
+      authView: 'reset-password',
+      authNotice: 'Email verified. Enter your new password below.',
+    });
+  },
+
+  setSignedOut: () => {
+    set({
+      isCheckingAuth: false,
+      needsAuth: true,
+      offlineMode: false,
+      authView: 'signin',
+      user: null,
+      supabaseUser: null,
+      accessToken: null,
+      syncState: 'OFFLINE',
+      syncMessage: 'Signed out',
+    });
+  },
+
+  enterOfflineWorkspace: async () => {
+    set({
+      isCheckingAuth: false,
+      needsAuth: false,
+      offlineMode: true,
+      syncState: 'OFFLINE',
+      syncMessage: 'Local-only mode',
+    });
+    await get().bootstrapWorkspace('projects');
+  },
+
+  signOutUser: async () => {
+    await Promise.allSettled([logout(), signOutSupabase()]);
+    clearAccessToken();
+    get().setSignedOut();
+  },
+
+  setAuthNotice: (msg) => set({ authNotice: msg }),
+
+  goToProjectsPage: async () => {
+    const projects = await vfs.listProjects();
+    const counts: Record<string, number> = {};
+    for (const p of projects) {
+      const files = await vfs.listFiles(p.id, false);
+      counts[p.id] = files.filter((f) => f.type === 'file').length;
+    }
+    set({ currentPage: 'projects', projects, projectFileCounts: counts });
+  },
+
+  openProjectInEditor: async (projectId) => {
+    set({ currentPage: 'editor' });
+    await get().switchProject(projectId);
+  },
+
+  deleteProjectById: (projectId) => {
+    const target = get().projects.find((p) => p.id === projectId);
+    if (!target) return;
+    get().requestConfirm({
+      title: 'Delete project',
+      message: `Permanently remove "${target.name}" and all of its files from your workspace${
+        get().supabaseUser ? ' and Supabase database' : ''
+      }?`,
+      confirmLabel: 'Delete Project',
+      destructive: true,
+      onConfirm: async () => {
+        await vfs.deleteProject(projectId);
+        const supaUser = get().supabaseUser;
+        if (supaUser) {
+          await deleteSupabaseProject(supaUser.id, projectId).catch((err) =>
+            console.error('Supabase project delete failed:', err)
+          );
+        }
+        const projects = await vfs.listProjects();
+        const counts = { ...get().projectFileCounts };
+        delete counts[projectId];
+        set((s) => ({
+          projects,
+          projectFileCounts: counts,
+          activeProject: s.activeProject?.id === projectId ? null : s.activeProject,
+          currentPage: s.activeProject?.id === projectId ? 'projects' : s.currentPage,
+        }));
+      },
+    });
+  },
+
+  bootstrapWorkspace: async (landingPage = 'projects') => {
+    const supaUser = get().supabaseUser;
+    let projects = supaUser
+      ? await syncWorkspaceWithSupabase(supaUser.id).catch((err) => {
+          console.error('Supabase sync failed on bootstrap:', err);
+          return vfs.listProjects();
+        })
+      : await vfs.listProjects();
+
+    if (projects.length === 0) {
+      const id = crypto.randomUUID().slice(0, 8);
+      const now = Date.now();
+      const starter: ProjectMeta = {
+        id,
+        name: STARTER_PROJECT_NAME,
+        slug: slugifyProjectName(STARTER_PROJECT_NAME),
+        rootFile: 'main.tex',
+        engine: 'pdflatex',
+        createdAt: now,
+        updatedAt: now,
+      };
+      await vfs.saveProject(starter);
+      for (const f of STARTER_FILES) {
+        await vfs.writeFile(id, f.path, f.content, 'text');
+      }
+      await ensureGitRepo(id);
+      if (supaUser) {
+        await pushProjectToSupabase(supaUser.id, starter).catch((err) =>
+          console.error('Failed to push starter project to Supabase:', err)
+        );
+      }
+      projects = [starter];
+    }
+
+    const counts: Record<string, number> = {};
+    for (const p of projects) {
+      const files = await vfs.listFiles(p.id, false);
+      counts[p.id] = files.filter((f) => f.type === 'file').length;
+    }
+
+    set({ projects, projectFileCounts: counts, currentPage: landingPage });
+    if (landingPage === 'editor' && projects[0]) {
+      const targetId = get().activeProject?.id ?? projects[0].id;
+      await get().switchProject(targetId);
+    }
+  },
+
+  createProject: async (name, openEditor = true) => {
+    const clean = name.trim() || 'Untitled Paper';
+    const id = crypto.randomUUID().slice(0, 8);
+    const now = Date.now();
+    const project: ProjectMeta = {
+      id,
+      name: clean,
+      slug: slugifyProjectName(clean),
+      rootFile: 'main.tex',
+      engine: 'pdflatex',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await vfs.saveProject(project);
+    await vfs.writeFile(
+      id,
+      'main.tex',
+      `\\documentclass[11pt]{article}
+\\usepackage{amsmath,amssymb}
+
+\\title{${clean}}
+\\author{Author Name}
+\\date{January 2027}
+
+\\begin{document}
+
+\\maketitle
+
+\\begin{abstract}
+Write your abstract here.
+\\end{abstract}
+
+\\section{Introduction}
+Begin drafting your manuscript in PaperBuild.
+
+\\end{document}
+`,
+      'text'
+    );
+    await ensureGitRepo(id);
+
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      await pushProjectToSupabase(supaUser.id, project).catch((err) =>
+        console.error('Supabase project push failed:', err)
+      );
+    }
+
+    const projects = await vfs.listProjects();
+    set((s) => ({
+      projects,
+      projectFileCounts: { ...s.projectFileCounts, [id]: 1 },
+      currentPage: openEditor ? 'editor' : s.currentPage,
+    }));
+    if (openEditor) {
+      await get().switchProject(id);
+    }
+  },
+
+  switchProject: async (projectId) => {
+    const project = await vfs.getProject(projectId);
+    if (!project) return;
+    await ensureGitRepo(project.id);
+    const syncIdx = loadSyncIndex(project.id);
+    set({
+      activeProject: project,
+      openTabs: [project.rootFile],
+      activeTabPath: project.rootFile,
+      dirtyPaths: {},
+      compileResult: null,
+      agentMessages: [],
+      changeSets: [],
+      driveFolderUrl: syncIdx.driveFolderUrl ?? null,
+    });
+    await get().refreshFiles();
+    await get().refreshGit();
+    await get().compileProject();
+  },
+
+  renameActiveProject: async (name) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const clean = name.trim();
+    if (!clean || clean === project.name) return;
+    const updated: ProjectMeta = {
+      ...project,
+      name: clean,
+      slug: slugifyProjectName(clean),
+      updatedAt: Date.now(),
+    };
+    await vfs.saveProject(updated);
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      void upsertSupabaseProject(supaUser.id, updated).catch(console.error);
+    }
+    const projects = await vfs.listProjects();
+    set({ activeProject: updated, projects });
+    scheduleSyncDebounced(get);
+  },
+
+  setProjectEngine: async (engine) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const updated = { ...project, engine, updatedAt: Date.now() };
+    await vfs.saveProject(updated);
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      void upsertSupabaseProject(supaUser.id, updated).catch(console.error);
+    }
+    set({ activeProject: updated });
+    await get().compileProject();
+  },
+
+  setProjectRootFile: async (rootFile) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const updated = { ...project, rootFile, updatedAt: Date.now() };
+    await vfs.saveProject(updated);
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      void upsertSupabaseProject(supaUser.id, updated).catch(console.error);
+    }
+    set({ activeProject: updated });
+    await get().compileProject();
+  },
+
+  refreshFiles: async () => {
+    const project = get().activeProject;
+    if (!project) return;
+    const entries = await vfs.listFiles(project.id, false);
+    set({ entries });
+  },
+
+  openFile: async (rawPath) => {
+    const path = normalizeVfsPath(rawPath);
+    const { openTabs } = get();
+    if (!openTabs.includes(path)) {
+      set({ openTabs: [...openTabs, path], activeTabPath: path });
+    } else {
+      set({ activeTabPath: path });
+    }
+  },
+
+  closeTab: (path) => {
+    const { openTabs, activeTabPath } = get();
+    const nextTabs = openTabs.filter((t) => t !== path);
+    let nextActive = activeTabPath;
+    if (activeTabPath === path) {
+      nextActive = nextTabs[nextTabs.length - 1] ?? null;
+    }
+    set({ openTabs: nextTabs, activeTabPath: nextActive });
+  },
+
+  updateFileInMemory: async (path, content) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const written = await vfs.writeFile(project.id, path, content, 'text');
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      void upsertSupabaseFile(supaUser.id, project.id, path, 'text', content, written.sha256, written.size).catch(
+        console.error
+      );
+    }
+    const entries = await vfs.listFiles(project.id, false);
+    set((s) => ({
+      entries,
+      dirtyPaths: { ...s.dirtyPaths, [path]: true },
+    }));
+    scheduleSyncDebounced(get);
+  },
+
+  saveAndCompile: async () => {
+    set({ dirtyPaths: {} });
+    await get().refreshGit();
+    await get().compileProject();
+    scheduleSyncDebounced(get);
+  },
+
+  createNewFile: async (rawPath, content = '') => {
+    const project = get().activeProject;
+    if (!project) return;
+    const path = normalizeVfsPath(rawPath);
+    const kind = isBinaryExtension(path) ? 'binary' : 'text';
+    const written = await vfs.writeFile(project.id, path, content, kind);
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      void upsertSupabaseFile(supaUser.id, project.id, path, kind, content, written.sha256, written.size).catch(
+        console.error
+      );
+    }
+    await get().refreshFiles();
+    await get().openFile(path);
+    await get().refreshGit();
+    scheduleSyncDebounced(get);
+  },
+
+  createNewFolder: async (rawPath) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const path = normalizeVfsPath(rawPath);
+    await vfs.mkdir(project.id, path);
+    await get().refreshFiles();
+  },
+
+  renameVfsPath: async (oldRawPath, newRawPath) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const oldPath = normalizeVfsPath(oldRawPath);
+    const newPath = normalizeVfsPath(newRawPath);
+    await vfs.rename(project.id, oldPath, newPath);
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      void deleteSupabaseFile(supaUser.id, project.id, oldPath)
+        .then(() => pushProjectToSupabase(supaUser.id, project))
+        .catch(console.error);
+    }
+    set((s) => ({
+      openTabs: s.openTabs.map((t) => (t === oldPath ? newPath : t.startsWith(`${oldPath}/`) ? newPath + t.slice(oldPath.length) : t)),
+      activeTabPath:
+        s.activeTabPath === oldPath
+          ? newPath
+          : s.activeTabPath?.startsWith(`${oldPath}/`)
+            ? newPath + s.activeTabPath.slice(oldPath.length)
+            : s.activeTabPath,
+    }));
+    await get().refreshFiles();
+    await get().refreshGit();
+    scheduleSyncDebounced(get);
+  },
+
+  deleteVfsPath: (rawPath) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const path = normalizeVfsPath(rawPath);
+    get().requestConfirm({
+      title: 'Delete file from workspace',
+      message: `Remove "${path}" from ${project.name}? You can restore committed files from Git history.`,
+      confirmLabel: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        await vfs.deleteFile(project.id, path);
+        const supaUser = get().supabaseUser;
+        if (supaUser) {
+          void deleteSupabaseFile(supaUser.id, project.id, path).catch(console.error);
+        }
+        set((s) => {
+          const nextTabs = s.openTabs.filter((t) => t !== path && !t.startsWith(`${path}/`));
+          return {
+            openTabs: nextTabs,
+            activeTabPath:
+              s.activeTabPath && (s.activeTabPath === path || s.activeTabPath.startsWith(`${path}/`))
+                ? (nextTabs[nextTabs.length - 1] ?? null)
+                : s.activeTabPath,
+          };
+        });
+        await get().refreshFiles();
+        await get().refreshGit();
+        scheduleSyncDebounced(get);
+      },
+    });
+  },
+
+  uploadAssetFiles: async (fileList) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const files = Array.from(fileList);
+    for (const file of files) {
+      if (file.name.toLowerCase().endsWith('.zip')) {
+        await get().importProjectZip(file);
+        continue;
+      }
+      const binary = isBinaryExtension(file.name);
+      const targetPath = binary ? `figures/${file.name}` : file.name;
+      const cleanPath = normalizeVfsPath(targetPath);
+      if (binary) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const written = await vfs.writeFile(project.id, cleanPath, buf, 'binary');
+        const supaUser = get().supabaseUser;
+        if (supaUser) {
+          void upsertSupabaseFile(supaUser.id, project.id, cleanPath, 'binary', buf, written.sha256, written.size).catch(
+            console.error
+          );
+        }
+      } else {
+        const text = await file.text();
+        const written = await vfs.writeFile(project.id, cleanPath, text, 'text');
+        const supaUser = get().supabaseUser;
+        if (supaUser) {
+          void upsertSupabaseFile(
+            supaUser.id,
+            project.id,
+            cleanPath,
+            'text',
+            text,
+            written.sha256,
+            written.size
+          ).catch(console.error);
+        }
+      }
+    }
+    await get().refreshFiles();
+    await get().refreshGit();
+    scheduleSyncDebounced(get);
+  },
+
+  exportProjectZip: async () => {
+    const project = get().activeProject;
+    if (!project) return;
+    const blob = await vfs.exportZip(project.id);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.slug}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  importProjectZip: async (file) => {
+    const project = get().activeProject;
+    if (!project) return;
+    await vfs.importZip(project.id, file);
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      void pushProjectToSupabase(supaUser.id, project).catch(console.error);
+    }
+    await get().refreshFiles();
+    await get().refreshGit();
+    await get().compileProject();
+    scheduleSyncDebounced(get);
+  },
+
+  compileProject: async () => {
+    const project = get().activeProject;
+    if (!project || get().isCompiling) return;
+    set({ isCompiling: true });
+    try {
+      const files = await buildCompilePayload(project.id);
+      const res = await fetch('/api/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: project.id,
+          rootFile: project.rootFile,
+          engine: project.engine,
+          files,
+        }),
+      });
+      const data = (await res.json()) as CompileResponse;
+      set((s) => ({
+        compileResult: data,
+        isCompiling: false,
+        showLogDrawer: !data.success ? true : s.showLogDrawer,
+        logTab: !data.success ? 'problems' : s.logTab,
+      }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Compilation request failed';
+      set({
+        isCompiling: false,
+        showLogDrawer: true,
+        compileResult: {
+          jobId: '',
+          success: false,
+          engine: project.engine,
+          compilerBackend: 'builtin-latex',
+          diagnostics: [{ id: 'net-err', file: project.rootFile, line: 1, severity: 'error', message }],
+          rawLog: message,
+          durationMs: 0,
+          pageCount: 0,
+        },
+      });
+    }
+  },
+
+  forwardSyncTex: async (file, line) => {
+    const compileResult = get().compileResult;
+    if (!compileResult?.jobId) return;
+    try {
+      const res = await fetch('/api/synctex/forward', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: compileResult.jobId, file, line }),
+      });
+      const data = (await res.json()) as { found: boolean; page: number; x: number; y: number; width: number; height: number };
+      if (data.found) {
+        set({
+          rightPane: 'preview',
+          syncTexHighlight: { ...data, timestamp: Date.now() },
+        });
+      }
+    } catch {
+      // Ignore SyncTeX lookup errors
+    }
+  },
+
+  inverseSyncTex: async (page, x, y) => {
+    const compileResult = get().compileResult;
+    if (!compileResult?.jobId) return;
+    try {
+      const res = await fetch('/api/synctex/inverse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: compileResult.jobId, page, x, y }),
+      });
+      const data = (await res.json()) as { found: boolean; file: string; line: number };
+      if (data.found && data.file) {
+        await get().jumpToSource(data.file, data.line);
+      }
+    } catch {
+      // Ignore SyncTeX inverse lookup errors
+    }
+  },
+
+  jumpToSource: async (file, line) => {
+    await get().openFile(file);
+    set({ cursorJump: { file, line, timestamp: Date.now() } });
+  },
+
+  refreshGit: async () => {
+    const project = get().activeProject;
+    if (!project) return;
+    const [gitStatuses, gitCommits, gitUnifiedDiff] = await Promise.all([
+      getGitStatus(project.id),
+      getGitHistory(project.id, 30),
+      getUnifiedDiffAgainstHead(project.id),
+    ]);
+    set({ gitStatuses, gitCommits, gitUnifiedDiff });
+  },
+
+  commitGitChanges: async (message) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const user = get().user;
+    const supaUser = get().supabaseUser;
+    const authorName =
+      (supaUser?.user_metadata?.full_name as string | undefined) ?? user?.displayName ?? undefined;
+    const authorEmail = supaUser?.email ?? user?.email ?? undefined;
+    await commitAllChanges(project.id, message, authorName, authorEmail);
+    set({ dirtyPaths: {} });
+    await get().refreshGit();
+  },
+
+  rollbackGitCommit: (oid) => {
+    const project = get().activeProject;
+    if (!project) return;
+    get().requestConfirm({
+      title: 'Restore Git checkpoint',
+      message: `Restore all workspace files to commit ${oid.slice(0, 7)}? A new revert commit will be created.`,
+      confirmLabel: 'Restore Snapshot',
+      destructive: true,
+      onConfirm: async () => {
+        await rollbackToCommit(project.id, oid);
+        const supaUser = get().supabaseUser;
+        if (supaUser) {
+          void pushProjectToSupabase(supaUser.id, project).catch(console.error);
+        }
+        await get().refreshFiles();
+        await get().refreshGit();
+        await get().compileProject();
+        scheduleSyncDebounced(get);
+      },
+    });
+  },
+
+  openGitFileDiff: async (path) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const commits = get().gitCommits;
+    const headOid = commits[0]?.oid;
+    const original = headOid ? await readFileAtCommit(project.id, headOid, path) : '';
+    const entry = await vfs.getEntry(project.id, path);
+    const modified = entry?.kind === 'text' ? (entry.textContent ?? '') : '';
+    set({
+      diffPreview: {
+        title: `Git Diff: ${path} (HEAD → Working Tree)`,
+        path,
+        original,
+        modified,
+        language: path.endsWith('.bib') ? 'bibtex' : 'latex',
+      },
+    });
+  },
+
+  setAgentMode: (mode) => set({ agentMode: mode }),
+  setAgentProvider: (provider) => set({ agentProvider: provider, agentModel: '' }),
+  setAgentModel: (model) => set({ agentModel: model }),
+  loadAgentProviders: async () => {
+    try {
+      const providers = await fetchAgentProviders();
+      if (providers.length > 0) {
+        set({ agentProviders: providers });
+      }
+    } catch {
+      // Ignore provider discovery failures
+    }
+  },
+
+  runAgentPrompt: async (prompt) => {
+    const project = get().activeProject;
+    if (!project || get().isAgentRunning) return;
+    const mode = get().agentMode;
+    const runId = crypto.randomUUID().slice(0, 6);
+
+    let preAgentCommitOid: string | undefined;
+    if (mode !== 'review') {
+      preAgentCommitOid = await createPreAgentCheckpoint(project.id, runId);
+      await get().refreshGit();
+    }
+
+    const userMsg: AgentMessage = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: prompt,
+      timestamp: Date.now(),
+      mode,
+    };
+
+    const assistantMsgId = crypto.randomUUID();
+    const changeSetId = crypto.randomUUID();
+    const assistantMsg: AgentMessage = {
+      id: assistantMsgId,
+      role: 'assistant',
+      content: '',
+      timestamp: Date.now(),
+      mode,
+      toolTrace: [],
+      changeSetId,
+    };
+
+    const changeSet: ChangeSet = {
+      id: changeSetId,
+      prompt,
+      mode,
+      createdAt: Date.now(),
+      summary: '',
+      operations: [],
+      preAgentCommitOid,
+    };
+
+    const controller = new AbortController();
+
+    set((s) => ({
+      isAgentRunning: true,
+      agentStatusText: 'Starting assistant...',
+      agentAbortController: controller,
+      agentMessages: [...s.agentMessages, userMsg, assistantMsg],
+      changeSets: [changeSet, ...s.changeSets],
+    }));
+
+    try {
+      const files = await buildCompilePayload(project.id);
+      const lastCompile = get().compileResult;
+      const gitStatuses = get().gitStatuses;
+      const gitDiff = get().gitUnifiedDiff;
+
+      const activeProvider = get().agentProvider;
+      const customModel = get().agentModel.trim();
+
+      await streamAgentStep(
+        {
+          prompt,
+          mode,
+          provider: activeProvider,
+          model: customModel || undefined,
+          rootFile: project.rootFile,
+          engine: project.engine,
+          files,
+          lastCompile: lastCompile
+            ? {
+                success: lastCompile.success,
+                rawLog: lastCompile.rawLog,
+                diagnostics: lastCompile.diagnostics,
+              }
+            : undefined,
+          gitStatusSummary: gitStatuses.map((s) => `${s.status}: ${s.path}`).join('\n'),
+          gitUnifiedDiff: gitDiff,
+          history: get()
+            .agentMessages.slice(0, -2)
+            .map((m) => ({ role: m.role, content: m.content })),
+        },
+        {
+          onStatus: (message) => set({ agentStatusText: message }),
+          onDelta: (text) => {
+            set((s) => ({
+              agentMessages: s.agentMessages.map((m) =>
+                m.id === assistantMsgId ? { ...m, content: m.content + text } : m
+              ),
+            }));
+          },
+          onToolCall: (call) => {
+            const item: AgentToolTraceItem = {
+              id: call.id,
+              name: call.name,
+              args: call.args,
+              resultSummary: 'Running...',
+              status: 'running',
+              timestamp: Date.now(),
+            };
+            set((s) => ({
+              agentMessages: s.agentMessages.map((m) =>
+                m.id === assistantMsgId ? { ...m, toolTrace: [...(m.toolTrace ?? []), item] } : m
+              ),
+            }));
+          },
+          onToolResult: (res) => {
+            set((s) => ({
+              agentMessages: s.agentMessages.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      toolTrace: (m.toolTrace ?? []).map((t) =>
+                        t.id === res.id ? { ...t, resultSummary: res.summary, status: 'completed' } : t
+                      ),
+                    }
+                  : m
+              ),
+            }));
+          },
+          onPatchOp: async (op) => {
+            // In auto-accept or autopilot, apply directly to VFS and mark accepted
+            if (mode !== 'review') {
+              const supaUser = get().supabaseUser;
+              if (op.type === 'delete') {
+                await vfs.deleteFile(project.id, op.path);
+                if (supaUser) {
+                  void deleteSupabaseFile(supaUser.id, project.id, op.path).catch(console.error);
+                }
+              } else {
+                const content = op.proposedContent ?? '';
+                const written = await vfs.writeFile(project.id, op.path, content, 'text');
+                if (supaUser) {
+                  void upsertSupabaseFile(
+                    supaUser.id,
+                    project.id,
+                    op.path,
+                    'text',
+                    content,
+                    written.sha256,
+                    written.size
+                  ).catch(console.error);
+                }
+              }
+              await get().refreshFiles();
+              await get().refreshGit();
+              op.status = 'accepted';
+            }
+
+            const prevActivePath = get().activeTabPath;
+            const prevHasPending = get().changeSets.some((cs) =>
+              cs.operations.some((existing) => existing.path === prevActivePath && existing.status === 'pending')
+            );
+
+            set((s) => ({
+              changeSets: s.changeSets.map((cs) => {
+                if (cs.id !== changeSetId) return cs;
+                const filtered = cs.operations.filter((existing) => existing.path !== op.path);
+                return { ...cs, operations: [...filtered, op] };
+              }),
+            }));
+
+            if (mode === 'review' && !prevHasPending) {
+              void get().openFile(op.path);
+            }
+          },
+          onCompileResult: (compiled) => {
+            set({ compileResult: compiled });
+          },
+          onDone: (summary) => {
+            set((s) => ({
+              isAgentRunning: false,
+              agentStatusText: '',
+              agentAbortController: null,
+              agentMessages: s.agentMessages.map((m) =>
+                m.id === assistantMsgId && !m.content ? { ...m, content: summary } : m
+              ),
+              changeSets: s.changeSets.map((cs) => (cs.id === changeSetId ? { ...cs, summary } : cs)),
+            }));
+          },
+          onError: (error) => {
+            set((s) => ({
+              isAgentRunning: false,
+              agentStatusText: '',
+              agentAbortController: null,
+              agentMessages: s.agentMessages.map((m) =>
+                m.id === assistantMsgId ? { ...m, content: m.content || `Error: ${error}` } : m
+              ),
+            }));
+          },
+        },
+        controller.signal
+      );
+
+      if (mode !== 'review' && !controller.signal.aborted) {
+        await get().compileProject();
+        scheduleSyncDebounced(get);
+      }
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const msg = err instanceof Error ? err.message : 'Agent request failed';
+      set((s) => ({
+        isAgentRunning: false,
+        agentStatusText: '',
+        agentAbortController: null,
+        agentMessages: s.agentMessages.map((m) =>
+          m.id === assistantMsgId
+            ? {
+                ...m,
+                content: isAbort ? m.content || 'Stopped.' : `Error: ${msg}`,
+              }
+            : m
+        ),
+      }));
+    }
+  },
+
+  stopAgentRun: () => {
+    const controller = get().agentAbortController;
+    if (controller) {
+      controller.abort();
+    }
+    set((s) => ({
+      isAgentRunning: false,
+      agentStatusText: '',
+      agentAbortController: null,
+      agentMessages: s.agentMessages.map((m, idx) =>
+        idx === s.agentMessages.length - 1 && m.role === 'assistant' && !m.content
+          ? { ...m, content: 'Stopped.' }
+          : m
+      ),
+    }));
+  },
+
+  acceptChangeSetOp: async (changeSetId, opId) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const cs = get().changeSets.find((c) => c.id === changeSetId);
+    const op = cs?.operations.find((o) => o.id === opId);
+    if (!op) return;
+
+    const supaUser = get().supabaseUser;
+    if (op.type === 'delete') {
+      await vfs.deleteFile(project.id, op.path);
+      if (supaUser) {
+        void deleteSupabaseFile(supaUser.id, project.id, op.path).catch(console.error);
+      }
+    } else {
+      const content = op.proposedContent ?? '';
+      const written = await vfs.writeFile(project.id, op.path, content, 'text');
+      if (supaUser) {
+        void upsertSupabaseFile(
+          supaUser.id,
+          project.id,
+          op.path,
+          'text',
+          content,
+          written.sha256,
+          written.size
+        ).catch(console.error);
+      }
+    }
+
+    set((s) => ({
+      changeSets: s.changeSets.map((c) =>
+        c.id === changeSetId
+          ? {
+              ...c,
+              operations: c.operations.map((o) => (o.id === opId ? { ...o, status: 'accepted' } : o)),
+            }
+          : c
+      ),
+      diffPreview: s.diffPreview?.opId === opId ? null : s.diffPreview,
+    }));
+
+    await get().refreshFiles();
+    await get().refreshGit();
+    await get().compileProject();
+    scheduleSyncDebounced(get);
+  },
+
+  rejectChangeSetOp: (changeSetId, opId) => {
+    set((s) => ({
+      changeSets: s.changeSets.map((c) =>
+        c.id === changeSetId
+          ? {
+              ...c,
+              operations: c.operations.map((o) => (o.id === opId ? { ...o, status: 'rejected' } : o)),
+            }
+          : c
+      ),
+      diffPreview: s.diffPreview?.opId === opId ? null : s.diffPreview,
+    }));
+  },
+
+  resolveChangeSetHunk: async (changeSetId, opId, hunkIndex, decision) => {
+    const project = get().activeProject;
+    if (!project) return;
+    const cs = get().changeSets.find((c) => c.id === changeSetId);
+    const op = cs?.operations.find((o) => o.id === opId);
+    if (!op || op.status !== 'pending') return;
+
+    if (op.type === 'delete') {
+      if (decision === 'accept') {
+        await get().acceptChangeSetOp(changeSetId, opId);
+      } else {
+        get().rejectChangeSetOp(changeSetId, opId);
+      }
+      return;
+    }
+
+    const { nextOriginal, nextProposed, remainingHunks } = applyInlineHunkDecision(
+      op.originalContent ?? '',
+      op.proposedContent ?? '',
+      hunkIndex,
+      decision
+    );
+
+    if (remainingHunks === 0) {
+      if (decision === 'accept') {
+        set((s) => ({
+          changeSets: s.changeSets.map((c) =>
+            c.id === changeSetId
+              ? {
+                  ...c,
+                  operations: c.operations.map((o) =>
+                    o.id === opId ? { ...o, proposedContent: nextOriginal } : o
+                  ),
+                }
+              : c
+          ),
+        }));
+        await get().acceptChangeSetOp(changeSetId, opId);
+      } else {
+        get().rejectChangeSetOp(changeSetId, opId);
+      }
+      return;
+    }
+
+    if (decision === 'accept') {
+      const written = await vfs.writeFile(project.id, op.path, nextOriginal, 'text');
+      const supaUser = get().supabaseUser;
+      if (supaUser) {
+        void upsertSupabaseFile(
+          supaUser.id,
+          project.id,
+          op.path,
+          'text',
+          nextOriginal,
+          written.sha256,
+          written.size
+        ).catch(console.error);
+      }
+      await get().refreshFiles();
+      await get().refreshGit();
+    }
+
+    set((s) => ({
+      changeSets: s.changeSets.map((c) =>
+        c.id === changeSetId
+          ? {
+              ...c,
+              operations: c.operations.map((o) =>
+                o.id === opId
+                  ? { ...o, originalContent: nextOriginal, proposedContent: nextProposed }
+                  : o
+              ),
+            }
+          : c
+      ),
+    }));
+  },
+
+  openOpDiff: (changeSetId, op) => {
+    set({
+      diffPreview: {
+        title: `AI Proposed Change: ${op.path}`,
+        path: op.path,
+        original: op.originalContent ?? '',
+        modified: op.proposedContent ?? '',
+        language: op.path.endsWith('.bib') ? 'bibtex' : 'latex',
+        changeSetId,
+        opId: op.id,
+      },
+    });
+  },
+
+  rollbackPreAgent: (commitOid) => {
+    get().rollbackGitCommit(commitOid);
+  },
+
+  syncDriveNow: async () => {
+    const project = get().activeProject;
+    const token = (await getAccessToken()) ?? get().accessToken;
+    if (!project || !token) {
+      set({ syncState: 'OFFLINE', syncMessage: 'Local workspace' });
+      return;
+    }
+
+    set({ syncState: 'SYNCING', syncMessage: 'Syncing with Google Drive...' });
+    try {
+      const res = await syncProjectWithDrive(token, project);
+      const updatedProject: ProjectMeta = {
+        ...project,
+        driveFolderId: res.driveFolderId,
+        lastSyncedAt: Date.now(),
+      };
+      await vfs.saveProject(updatedProject);
+      const supaUser = get().supabaseUser;
+      if (supaUser) {
+        void upsertSupabaseProject(supaUser.id, updatedProject).catch(console.error);
+      }
+      if (res.downloaded > 0 || res.conflicts.length > 0) {
+        await get().refreshFiles();
+      }
+      set({
+        activeProject: updatedProject,
+        driveFolderUrl: res.driveFolderUrl ?? get().driveFolderUrl,
+        syncState: res.conflicts.length > 0 ? 'CONFLICT' : 'IDLE',
+        syncMessage:
+          res.conflicts.length > 0
+            ? `Conflict copy created for ${res.conflicts.join(', ')}`
+            : res.uploaded + res.downloaded > 0
+              ? `Synced (${res.uploaded} up, ${res.downloaded} down)`
+              : 'Synced',
+      });
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        clearAccessToken();
+        set({
+          accessToken: null,
+          needsAuth: true,
+          syncState: 'ERROR',
+          syncMessage: 'Session expired',
+          authNotice: 'Your Google Drive session expired. Please sign in again to resume syncing.',
+        });
+        return;
+      }
+      set({
+        syncState: 'ERROR',
+        syncMessage: err instanceof Error ? err.message : 'Sync failed',
+      });
+    }
+  },
+
+  setDiffPreview: (diff) => set({ diffPreview: diff }),
+  requestConfirm: (modal) => set({ confirmModal: modal }),
+  closeConfirm: () => set({ confirmModal: null }),
+
+  openShareModal: (projectId) => {
+    const targetId = projectId ?? get().activeProject?.id ?? null;
+    if (targetId) {
+      set({ shareModalProjectId: targetId });
+    }
+  },
+
+  closeShareModal: () => set({ shareModalProjectId: null }),
+
+  setShowWorkspaceSettings: (v) => set({ showWorkspaceSettings: v }),
+
+  setDefaultShareAccess: (access) => {
+    setDefaultShareAccessSetting(access);
+    set({ defaultShareAccess: access });
+  },
+
+  updateProjectShareSettings: async (projectId, patch) => {
+    const project =
+      (get().activeProject?.id === projectId ? get().activeProject : null) ??
+      (await vfs.getProject(projectId));
+    if (!project) {
+      throw new Error('Project not found.');
+    }
+
+    const ownerLabel =
+      get().supabaseUser?.email ??
+      get().user?.displayName ??
+      get().user?.email ??
+      undefined;
+
+    const serverRes = await publishProjectShareToServer(project, {
+      enabled: patch.enabled,
+      shareAccess: patch.access,
+      allowDownload: patch.allowDownload,
+      ownerLabel,
+      rotateToken: patch.rotateToken,
+    });
+
+    const updated: ProjectMeta = {
+      ...project,
+      shareEnabled: patch.enabled,
+      shareToken: serverRes.shareToken,
+      shareAccess: patch.access,
+      shareAllowDownload: patch.allowDownload,
+      shareManageSecret: serverRes.manageSecret,
+      updatedAt: Date.now(),
+    };
+
+    await vfs.saveProject(updated);
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      await pushProjectToSupabase(supaUser.id, updated).catch((err) =>
+        console.error('Supabase share update failed:', err)
+      );
+    }
+
+    const projects = await vfs.listProjects();
+    set((s) => ({
+      projects,
+      activeProject: s.activeProject?.id === projectId ? updated : s.activeProject,
+    }));
+
+    return updated;
+  },
+
+  syncActiveProjectShareSnapshot: async () => {
+    const project = get().activeProject;
+    if (!project || !project.shareEnabled) return;
+    const ownerLabel =
+      get().supabaseUser?.email ??
+      get().user?.displayName ??
+      get().user?.email ??
+      undefined;
+    try {
+      const serverRes = await publishProjectShareToServer(project, {
+        enabled: true,
+        shareAccess: project.shareAccess ?? get().defaultShareAccess,
+        allowDownload: project.shareAllowDownload ?? true,
+        ownerLabel,
+      });
+      if (
+        serverRes.shareToken !== project.shareToken ||
+        serverRes.manageSecret !== project.shareManageSecret
+      ) {
+        const updated: ProjectMeta = {
+          ...project,
+          shareToken: serverRes.shareToken,
+          shareManageSecret: serverRes.manageSecret,
+        };
+        await vfs.saveProject(updated);
+        set((s) => ({
+          activeProject: s.activeProject?.id === project.id ? updated : s.activeProject,
+        }));
+      }
+    } catch (err) {
+      console.error('Failed to refresh shared project snapshot:', err);
+    }
+  },
+
+  cloneSharedProjectToWorkspace: async (projectInfo, files) => {
+    const id = crypto.randomUUID().slice(0, 8);
+    const now = Date.now();
+    const copyName = `${projectInfo.name} (Copy)`;
+    const cloned: ProjectMeta = {
+      id,
+      name: copyName,
+      slug: slugifyProjectName(copyName),
+      rootFile: projectInfo.rootFile,
+      engine: projectInfo.engine,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await vfs.saveProject(cloned);
+    for (const f of files) {
+      if (f.kind === 'binary') {
+        await vfs.writeFile(id, f.path, base64ToUint8(f.content), 'binary');
+      } else {
+        await vfs.writeFile(id, f.path, f.content, 'text');
+      }
+    }
+    await ensureGitRepo(id);
+    const supaUser = get().supabaseUser;
+    if (supaUser) {
+      await pushProjectToSupabase(supaUser.id, cloned).catch((err) =>
+        console.error('Supabase cloned project push failed:', err)
+      );
+    }
+
+    const projects = await vfs.listProjects();
+    const counts = { ...get().projectFileCounts, [id]: files.length };
+    set((s) => ({
+      projects,
+      projectFileCounts: counts,
+      needsAuth: false,
+      offlineMode: !s.user && !s.supabaseUser ? true : s.offlineMode,
+      currentPage: 'editor',
+    }));
+    await get().switchProject(id);
+  },
+
+  setShowExplorer: (v) => set({ showExplorer: v }),
+  toggleRightPane: (pane) =>
+    set((s) => ({ rightPane: s.rightPane === pane ? null : pane })),
+  setShowLogDrawer: (v) => set({ showLogDrawer: v }),
+  setLogTab: (tab) => set({ logTab: tab }),
+}));
