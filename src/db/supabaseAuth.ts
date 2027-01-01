@@ -133,6 +133,13 @@ export async function signOutSupabaseEverywhere() {
   if (error) throw error;
 }
 
+export async function markSupabaseWorkspaceSeeded() {
+  const { error } = await requireSupabase().auth.updateUser({
+    data: { paperbuild_workspace_seeded: true },
+  });
+  if (error) throw error;
+}
+
 export async function updateSupabaseDefaultTexEngine(engine: TexEngine) {
   const { error } = await requireSupabase().auth.updateUser({
     data: { default_tex_engine: engine },

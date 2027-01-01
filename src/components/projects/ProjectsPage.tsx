@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   BookOpen,
+  Check,
   Cloud,
   Database,
   Download,
@@ -96,7 +97,7 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
           <span className="text-base font-semibold tracking-tight text-[#FAFAFA]">PaperBuild</span>
         </div>
 
-        <div className="order-3 flex w-full min-w-0 items-center justify-between gap-3 text-xs text-[#A1A1AA] sm:order-none sm:w-auto sm:flex-1 sm:justify-end sm:gap-4">
+        <div className="order-3 flex w-full min-w-0 items-center justify-between gap-3 text-xs text-[#A1A1AA] sm:order-2 sm:w-auto sm:flex-1 sm:justify-end sm:gap-4">
           {supabaseUser && (
             <span className="flex items-center gap-1.5 whitespace-nowrap">
               <Database className="h-3.5 w-3.5 text-[#22C55E]" />
@@ -104,17 +105,23 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
             </span>
           )}
           {accessToken ? (
-            <span className="flex items-center gap-1.5 whitespace-nowrap">
-              <Cloud className="h-3.5 w-3.5 text-[#22C55E]" />
+            <span
+              role="status"
+              title="Google Drive connected"
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#22C55E]/40 bg-[#22C55E]/10 px-2.5 py-1 text-xs font-medium text-[#4ADE80] shadow-[0_0_10px_rgba(34,197,94,0.15)]"
+            >
+              <Cloud className="h-3.5 w-3.5" />
               <span>Drive connected</span>
+              <Check className="h-3 w-3" strokeWidth={3} />
             </span>
           ) : (
             <button
               type="button"
               onClick={onConnectGoogle}
-              className="flex items-center gap-1.5 rounded border border-[#27272A] bg-[#09090B] px-2.5 py-1 text-xs text-[#A1A1AA] transition-colors hover:text-[#FAFAFA] whitespace-nowrap"
+              title="Connect Google Drive to sync projects"
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#1A73E8] to-[#2E9E5B] px-3.5 py-1.5 text-xs font-semibold text-white shadow-[0_2px_12px_rgba(26,115,232,0.35)] ring-1 ring-white/20 transition-all hover:brightness-110 hover:shadow-[0_2px_18px_rgba(46,158,91,0.5)] active:scale-[0.98]"
             >
-              <Cloud className="h-3.5 w-3.5" />
+              <Cloud className="h-4 w-4" strokeWidth={2.5} />
               <span>Connect Google Drive</span>
             </button>
           )}
@@ -125,7 +132,7 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
           )}
         </div>
 
-        <div className="order-2 flex shrink-0 items-center gap-1.5 sm:order-none sm:gap-2">
+        <div className="order-2 flex shrink-0 items-center gap-1.5 sm:order-3 sm:gap-2">
           <button
             type="button"
             onClick={() => setShowSettings(true)}

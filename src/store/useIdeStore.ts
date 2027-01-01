@@ -14,6 +14,7 @@ import {
   signOutSupabaseThisDevice,
   signOutSupabaseEverywhere,
   deleteSupabaseAccount,
+  markSupabaseWorkspaceSeeded,
   updateSupabaseDefaultTexEngine,
   type SupabaseUser,
 } from '../db/supabaseAuth.ts';
@@ -347,6 +348,43 @@ function visibleLocalProjects(list: ProjectMeta[], userId: string | null): Proje
   return list.filter(
     (p) => !p.ownerId || p.ownerId === userId || p.shareRole === 'viewer' || p.shareRole === 'editor'
   );
+}
+
+/**
+ * The default (starter) project must be created only once per account —
+ * not every time the workspace happens to be empty. Otherwise deleting
+ * your last project "resurrects" the default project on the next refresh.
+ * Remembered per account in localStorage and, when signed in, in Supabase
+ * user metadata (so the choice survives across devices).
+ */
+function starterSeededStorageKey(userId: string | null): string {
+  return `paperbuild_starter_seeded:${userId ?? 'offline'}`;
+}
+
+function hasStarterBeenSeeded(userId: string | null, supaUser: SupabaseUser | null): boolean {
+  try {
+    if (localStorage.getItem(starterSeededStorageKey(userId)) === '1') return true;
+  } catch {
+    // Ignore storage errors and fall through to the metadata check.
+  }
+  return supaUser?.user_metadata?.paperbuild_workspace_seeded === true;
+}
+
+function markStarterSeededLocal(userId: string | null): void {
+  try {
+    localStorage.setItem(starterSeededStorageKey(userId), '1');
+  } catch {
+    // Ignore storage errors; the Supabase metadata flag is the fallback.
+  }
+}
+
+async function markStarterSeededCloud(supaUser: SupabaseUser | null): Promise<void> {
+  if (!supaUser || supaUser.user_metadata?.paperbuild_workspace_seeded === true) return;
+  try {
+    await markSupabaseWorkspaceSeeded();
+  } catch (error) {
+    console.error('Could not persist the workspace-seeded flag to Supabase:', error);
+  }
 }
 
 export const useIdeStore = create<IdeState>((set, get) => ({
@@ -683,6 +721,13 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         }
         await vfs.deleteProject(projectId);
         const projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
+        if (projects.length === 0) {
+          // Last project deleted: remember this account's workspace was
+          // already seeded so bootstrap does not recreate the default
+          // project on the next refresh/sign-in.
+          markStarterSeededLocal(supaUser?.id ?? null);
+          await markStarterSeededCloud(supaUser);
+        }
         const counts = { ...get().projectFileCounts };
         delete counts[projectId];
         set((s) => ({
@@ -711,7 +756,11 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       projects = visibleLocalProjects(await vfs.listProjects(), supaUser?.id ?? null);
     }
 
-    if (projects.length === 0) {
+    // Seed the default project only for a brand-new workspace. If this
+    // account already had projects (or seeded+deleted the default one),
+    // an empty list just means "no projects" — never resurrect the starter.
+    const alreadySeeded = hasStarterBeenSeeded(supaUser?.id ?? null, supaUser);
+    if (projects.length === 0 && !alreadySeeded) {
       const id = crypto.randomUUID();
       const now = Date.now();
       const starter: ProjectMeta = {
@@ -740,6 +789,11 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         }
       }
       projects = [starterToShow];
+    }
+
+    if (projects.length > 0) {
+      markStarterSeededLocal(supaUser?.id ?? null);
+      await markStarterSeededCloud(supaUser);
     }
 
     const counts: Record<string, number> = {};
