@@ -156,7 +156,11 @@ export async function createApp() {
         return;
       }
 
-      const { data: projects, error: projectError } = await adminClient
+      const userClient = createClient(supabaseUrl, anonKey, {
+        global: { headers: { Authorization: `Bearer ${bearer}` } },
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+      const { data: projects, error: projectError } = await userClient
         .from('projects')
         .select('id')
         .eq('owner_id', authData.user.id);
