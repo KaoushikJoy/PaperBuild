@@ -199,7 +199,9 @@ You can configure either or both providers in `.env` and switch between them at 
 
 Google Drive integration uses client-side OAuth via Firebase Auth requesting only the least-privilege `VITE_GOOGLE_DRIVE_SCOPE` (`https://www.googleapis.com/auth/drive.file`):
 - Access tokens are cached strictly in memory (never written to `localStorage` or `sessionStorage`).
-- Configure `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID` in `.env`, and enable Google Sign-In + the Google Drive API in your Google Cloud Console.
+- Configure `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID` in `.env`, enable Google Sign-In in Firebase Authentication, and enable the Google Drive API in your Google Cloud Console.
+- For Vercel, set those `VITE_FIREBASE_*` values in the project's Environment Variables for the deployments you use, then redeploy (Vite embeds them at build time).
+- In Firebase Console, add the deployed hostname (without `https://`) under **Authentication -> Settings -> Authorized domains**. Enable the Google provider under **Authentication -> Sign-in method**. Add each production or preview hostname that should support sign-in.
 
 ### Dockerized TeX Live Compilation (Full Package Support)
 

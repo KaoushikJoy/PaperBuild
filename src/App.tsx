@@ -29,6 +29,33 @@ import {
 import { googleSignIn, initAuth } from './drive/authClient.ts';
 import { useIdeStore } from './store/useIdeStore.ts';
 
+function getGoogleSignInErrorMessage(error: unknown): string {
+  const code =
+    error instanceof Error && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : '';
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return 'This site is not authorized for Google Sign-In. Add this hostname in Firebase Console under Authentication > Settings > Authorized domains, then try again.';
+    case 'auth/operation-not-allowed':
+      return 'Google Sign-In is disabled for this Firebase project. Enable the Google provider under Firebase Console > Authentication > Sign-in method.';
+    case 'auth/popup-blocked':
+      return 'The browser blocked the Google Sign-In popup. Allow pop-ups for this site and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google Sign-In was cancelled. Try again when ready.';
+    case 'auth/invalid-api-key':
+      return 'Google Sign-In has an invalid Firebase API key. Check the VITE_FIREBASE_* environment variables in Vercel and redeploy.';
+    case 'auth/network-request-failed':
+      return 'Google Sign-In could not reach Firebase. Check your connection and try again.';
+    default:
+      return error instanceof Error
+        ? `Google Sign-In failed: ${error.message}`
+        : 'Google Sign-In failed unexpectedly. Please try again.';
+  }
+}
+
 export default function App() {
   const isCheckingAuth = useIdeStore((s) => s.isCheckingAuth);
   const needsAuth = useIdeStore((s) => s.needsAuth);
@@ -125,7 +152,7 @@ export default function App() {
       result = await googleSignIn();
     } catch (err) {
       console.error('Google Sign-In failed:', err);
-      setAuthNotice('Google Sign-In was cancelled or blocked. Please allow pop-ups and try again, or continue locally.');
+      setAuthNotice(getGoogleSignInErrorMessage(err));
       setIsLoggingIn(false);
       return;
     }
