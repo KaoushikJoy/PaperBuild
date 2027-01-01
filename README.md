@@ -198,7 +198,7 @@ You can configure either or both providers in `.env` and switch between them at 
 ### Supabase (Accounts & Cloud Project Storage)
 
 1. Create a project in [Supabase](https://supabase.com/).
-2. Open the **SQL Editor** in the Supabase project matching `VITE_SUPABASE_URL` and execute the latest [`supabase/schema.sql`](./supabase/schema.sql). Re-run it after app schema updates. This creates project tables and the `get_shared_project` RPC, plus server-only Drive connection/state tables that are not granted to browser roles.
+2. Open the **SQL Editor** in the Supabase project matching `VITE_SUPABASE_URL` and execute the latest [`supabase/schema.sql`](./supabase/schema.sql). Re-run it after app schema updates. This creates project tables, account-only `project_shares` with viewer/editor RLS, the sharing RPCs, and `get_shared_project`, plus server-only Drive connection/state tables that are not granted to browser roles.
 3. In **Authentication -> Providers -> Email**, enable email signups and email confirmation.
 4. Enable and configure Google under **Authentication -> Providers**. Supabase Auth is the primary Google login; copy the Supabase callback URL shown there into the Google OAuth client's authorized redirect URIs.
 5. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` and restart the dev server.
@@ -224,7 +224,7 @@ Supabase remains the identity provider and generates/verifies confirmation, sign
 
 The sender defaults to `PaperBuild <noreply@kaoushikjoy.tech>`. To add or switch providers, implement the `EmailProvider` contract and add its factory to the provider registry in `server/services/emailProvider.ts`; the auth screens and Supabase link-generation flow remain unchanged.
 
-Signed-in project metadata, source files, each project's share settings, and the default compiler preference are synchronized to Supabase. Share permissions are set per project. Offline mode remains browser-local. The Google Drive refresh token is encrypted on the server before storage in a Supabase table unavailable to browser roles. Short-lived Google access tokens remain in memory only and are never stored in browser storage or Supabase.
+Signed-in project metadata, source files, each project's share settings, account-specific viewer/editor access, and the default compiler preference are synchronized to Supabase. To share with an individual, use the project Share dialog and enter the email of an existing PaperBuild account; the project then appears in that user's Projects list with the owner's name/email. No email notification is sent. Viewers cannot edit files, editors can edit project files, and only the owner can manage sharing or project settings. Disabling the public link does not revoke individual account shares. Offline mode remains browser-local. The Google Drive refresh token is encrypted on the server before storage in a Supabase table unavailable to browser roles. Short-lived Google access tokens remain in memory only and are never stored in browser storage or Supabase.
 
 Users can permanently delete a Supabase account from **Settings -> Profile**. Before deleting the user, the endpoint requires Google to confirm revocation of the saved Drive refresh-token grant; if revocation fails, deletion is cancelled so the connection can be retried. The Supabase Auth deletion then cascades its cloud project, file, and Drive connection rows. Matching cached cloud projects are removed from the current browser. Offline-only local projects and Drive files themselves are not deleted.
 
@@ -290,7 +290,7 @@ Each compilation runs in an isolated container (`--network none`, `--read-only`,
 - **Path Confinement**: Both the browser VFS (`src/vfs/pathGuard.ts`) and the server compiler (`server/services/compileService.ts`) reject absolute paths, null bytes, backslashes, and `..` traversal segments.
 - **No Shell Escape**: TeX Live runs with `-no-shell-escape` inside a network-disabled, read-only root container.
 - **Rate Limiting**: Express routes `/api/compile` (40 req/min) and `/api/agent/step` (20 req/min) enforce per-IP sliding-window rate limits.
-- **Row-Level Security**: Supabase queries and mutations are enforced at the database layer using `auth.uid() = owner_id` policies.
+- **Row-Level Security**: Supabase enforces project access at the database layer. Owners and explicitly shared recipients can read projects; owners and editors can write files, while project settings and sharing remain owner-only.
 
 ---
 

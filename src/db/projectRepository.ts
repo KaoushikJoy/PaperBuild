@@ -31,6 +31,19 @@ interface DbProjectFileRow {
   updated_at: string;
 }
 
+interface DbProjectShareRow {
+  project_id: string;
+  permission: 'editor' | 'viewer';
+  owner_email: string;
+  owner_name: string;
+}
+
+export interface ProjectShareMember {
+  email: string;
+  permission: 'editor' | 'viewer';
+  createdAt: number;
+}
+
 function requireSupabase() {
   if (!supabase || !isSupabaseConfigured) {
     throw new Error('Supabase cloud storage is not configured.');
@@ -47,15 +60,25 @@ async function assertSupabaseOwner(ownerId: string): Promise<void> {
   }
 }
 
-function rowToProjectMeta(row: DbProjectRow): ProjectMeta {
+function rowToProjectMeta(
+  row: DbProjectRow,
+  currentUserId: string,
+  share?: DbProjectShareRow
+): ProjectMeta {
+  const isOwner = row.owner_id === currentUserId;
   return {
     id: row.id,
     name: row.name,
     slug: row.slug,
     rootFile: row.root_file,
     engine: row.engine,
-    driveFolderId: row.drive_folder_id ?? undefined,
-    lastSyncedAt: row.last_synced_at ? new Date(row.last_synced_at).getTime() : undefined,
+    ownerId: row.owner_id,
+    ownerEmail: share?.owner_email,
+    ownerName: share?.owner_name,
+    shareRole: isOwner ? 'owner' : share?.permission ?? 'viewer',
+    driveFolderId: isOwner ? row.drive_folder_id ?? undefined : undefined,
+    lastSyncedAt:
+      isOwner && row.last_synced_at ? new Date(row.last_synced_at).getTime() : undefined,
     shareEnabled: Boolean(row.share_enabled),
     shareToken: row.share_token ?? undefined,
     shareAccess: row.share_access ?? 'public',
@@ -67,13 +90,22 @@ function rowToProjectMeta(row: DbProjectRow): ProjectMeta {
 
 async function fetchSupabaseProjects(ownerId: string): Promise<ProjectMeta[]> {
   const client = requireSupabase();
-  const { data, error } = await client
-    .from('projects')
-    .select('*')
-    .eq('owner_id', ownerId)
-    .order('updated_at', { ascending: false });
-  if (error) throw error;
-  return ((data as DbProjectRow[]) ?? []).map(rowToProjectMeta);
+  const [projectsResult, sharesResult] = await Promise.all([
+    client.from('projects').select('*').order('updated_at', { ascending: false }),
+    client
+      .from('project_shares')
+      .select('project_id, permission, owner_email, owner_name')
+      .eq('recipient_id', ownerId),
+  ]);
+  if (projectsResult.error) throw projectsResult.error;
+  if (sharesResult.error) throw sharesResult.error;
+
+  const sharesByProject = new Map(
+    ((sharesResult.data as DbProjectShareRow[]) ?? []).map((share) => [share.project_id, share])
+  );
+  return ((projectsResult.data as DbProjectRow[]) ?? []).map((row) =>
+    rowToProjectMeta(row, ownerId, sharesByProject.get(row.id))
+  );
 }
 
 export async function upsertSupabaseProject(project: ProjectMeta): Promise<void> {
@@ -152,24 +184,22 @@ export async function upsertSupabaseFile(
   }
 }
 
-export async function deleteSupabaseFile(ownerId: string, projectId: string, path: string): Promise<void> {
+export async function deleteSupabaseFile(projectId: string, path: string): Promise<void> {
   const client = requireSupabase();
   const { error } = await client
     .from('project_files')
     .delete()
     .eq('project_id', projectId)
-    .eq('owner_id', ownerId)
     .or(`path.eq.${path},path.like.${path}/%`);
   if (error) throw error;
 }
 
-async function hydrateProjectFromSupabase(ownerId: string, projectId: string): Promise<void> {
+async function hydrateProjectFromSupabase(projectId: string): Promise<void> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('project_files')
     .select('*')
-    .eq('project_id', projectId)
-    .eq('owner_id', ownerId);
+    .eq('project_id', projectId);
   if (error) throw error;
 
   const rows = (data as DbProjectFileRow[]) ?? [];
@@ -187,7 +217,12 @@ async function hydrateProjectFromSupabase(ownerId: string, projectId: string): P
 }
 
 async function pushProjectContentsToSupabase(project: ProjectMeta): Promise<void> {
-  await upsertSupabaseProject(project);
+  if (project.shareRole === 'viewer') {
+    throw new Error('This project is shared with you as view-only.');
+  }
+  if (!project.shareRole || project.shareRole === 'owner') {
+    await upsertSupabaseProject(project);
+  }
   const entries = await vfs.listFiles(project.id, false);
   for (const e of entries) {
     if (e.type !== 'file') continue;
@@ -211,24 +246,34 @@ export async function syncWorkspaceWithSupabase(ownerId: string): Promise<Projec
   await assertSupabaseOwner(ownerId);
   const remoteProjects = await fetchSupabaseProjects(ownerId);
   const localProjects = await vfs.listProjects();
-  const localMap = new Map(localProjects.map((p) => [p.id, p]));
+  const localMap = new Map(localProjects.map((project) => [project.id, project]));
   const remoteMap = new Map(remoteProjects.map((p) => [p.id, p]));
 
   for (const rp of remoteProjects) {
     const lp = localMap.get(rp.id);
-    if (!lp || rp.updatedAt >= lp.updatedAt) {
-      await vfs.saveProject(rp);
-    }
-    await hydrateProjectFromSupabase(ownerId, rp.id);
+    const projectToSave =
+      !lp || rp.updatedAt >= lp.updatedAt
+        ? rp
+        : {
+            ...lp,
+            ownerId: rp.ownerId,
+            ownerEmail: rp.ownerEmail,
+            ownerName: rp.ownerName,
+            shareRole: rp.shareRole,
+          };
+    await vfs.saveProject(projectToSave);
+    await hydrateProjectFromSupabase(rp.id);
   }
 
   for (const lp of localProjects) {
-    if (!remoteMap.has(lp.id)) {
+    if (!remoteMap.has(lp.id) && (!lp.ownerId || lp.ownerId === ownerId)) {
       await pushProjectContentsToSupabase(lp);
     }
   }
 
-  return vfs.listProjects();
+  return (await vfs.listProjects()).filter(
+    (project) => !project.ownerId || project.ownerId === ownerId || remoteMap.has(project.id)
+  );
 }
 
 export async function fetchSharedProjectFromSupabase(shareToken: string): Promise<SharedProjectLookupResponse | null> {
@@ -236,4 +281,44 @@ export async function fetchSharedProjectFromSupabase(shareToken: string): Promis
   const { data, error } = await supabase.rpc('get_shared_project', { p_share_token: shareToken });
   if (error || !data) return null;
   return data as SharedProjectLookupResponse;
+}
+
+export async function listProjectShares(projectId: string): Promise<ProjectShareMember[]> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from('project_shares')
+    .select('recipient_email, permission, created_at')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: true });
+  if (error) throw error;
+  return ((data as Array<{ recipient_email: string; permission: 'editor' | 'viewer'; created_at: string }>) ?? []).map(
+    (row) => ({
+      email: row.recipient_email,
+      permission: row.permission,
+      createdAt: new Date(row.created_at).getTime(),
+    })
+  );
+}
+
+export async function shareProjectWithEmail(
+  projectId: string,
+  email: string,
+  permission: 'editor' | 'viewer'
+): Promise<void> {
+  const client = requireSupabase();
+  const { error } = await client.rpc('share_project_with_email', {
+    p_project_id: projectId,
+    p_email: email.trim(),
+    p_permission: permission,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function removeProjectShare(projectId: string, email: string): Promise<void> {
+  const client = requireSupabase();
+  const { error } = await client.rpc('remove_project_share', {
+    p_project_id: projectId,
+    p_email: email,
+  });
+  if (error) throw new Error(error.message);
 }

@@ -10,6 +10,12 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import {
+  listProjectShares,
+  removeProjectShare,
+  shareProjectWithEmail,
+  type ProjectShareMember,
+} from '../../db/projectRepository.ts';
 import type { ShareAccessLevel } from '../../shared/types.ts';
 import { buildShareUrl } from '../../share/shareClient.ts';
 import { useIdeStore } from '../../store/useIdeStore.ts';
@@ -18,6 +24,7 @@ export function ShareModal() {
   const shareModalProjectId = useIdeStore((s) => s.shareModalProjectId);
   const projects = useIdeStore((s) => s.projects);
   const activeProject = useIdeStore((s) => s.activeProject);
+  const supabaseUser = useIdeStore((s) => s.supabaseUser);
   const closeShareModal = useIdeStore((s) => s.closeShareModal);
   const updateProjectShareSettings = useIdeStore((s) => s.updateProjectShareSettings);
 
@@ -33,6 +40,14 @@ export function ShareModal() {
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [invitePermission, setInvitePermission] = useState<'viewer' | 'editor'>('viewer');
+  const [sharedMembers, setSharedMembers] = useState<ProjectShareMember[]>([]);
+  const [loadingMembers, setLoadingMembers] = useState(false);
+  const [memberActionEmail, setMemberActionEmail] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [inviteStatus, setInviteStatus] = useState<string | null>(null);
+  const canManageSharing = !project?.shareRole || project.shareRole === 'owner';
 
   useEffect(() => {
     if (!project) return;
@@ -42,7 +57,41 @@ export function ShareModal() {
     setCopied(false);
     setErrorMsg(null);
     setStatusMsg(null);
+    setInviteEmail('');
+    setInvitePermission('viewer');
+    setSharedMembers([]);
+    setInviteError(null);
+    setInviteStatus(null);
   }, [project?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    let active = true;
+    if (!project || !shareModalProjectId || !canManageSharing || !supabaseUser) {
+      setSharedMembers([]);
+      setLoadingMembers(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setLoadingMembers(true);
+    void listProjectShares(project.id)
+      .then((members) => {
+        if (active) setSharedMembers(members);
+      })
+      .catch((error) => {
+        if (active) {
+          setInviteError(error instanceof Error ? error.message : 'Unable to load project access list.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingMembers(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [project?.id, shareModalProjectId, canManageSharing, supabaseUser?.id]);
 
   if (!shareModalProjectId || !project) return null;
 
@@ -67,7 +116,11 @@ export function ShareModal() {
       } else if (next.enabled) {
         setStatusMsg('Public view link is live and up to date.');
       } else {
-        setStatusMsg('Sharing turned off. Only you can access this project.');
+        setStatusMsg(
+          sharedMembers.length > 0
+            ? 'Public link disabled. Individual account shares are unchanged.'
+            : 'Sharing turned off. Only you can access this project.'
+        );
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save share settings.');
@@ -98,6 +151,62 @@ export function ShareModal() {
     await applyChanges({ enabled: true, access: mode, allowDownload });
   };
 
+  const refreshSharedMembers = async (projectId: string) => {
+    setSharedMembers(await listProjectShares(projectId));
+  };
+
+  const handleShareWithEmail = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!project || !inviteEmail.trim()) return;
+
+    const email = inviteEmail.trim();
+    setMemberActionEmail(email);
+    setInviteError(null);
+    setInviteStatus(null);
+    try {
+      await shareProjectWithEmail(project.id, email, invitePermission);
+      await refreshSharedMembers(project.id);
+      setInviteEmail('');
+      setInviteStatus(`Project shared with ${email}. It will appear in their Projects list.`);
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : 'Unable to share with this account.');
+    } finally {
+      setMemberActionEmail(null);
+    }
+  };
+
+  const handlePermissionChange = async (member: ProjectShareMember, permission: 'viewer' | 'editor') => {
+    if (!project || permission === member.permission) return;
+    setMemberActionEmail(member.email);
+    setInviteError(null);
+    setInviteStatus(null);
+    try {
+      await shareProjectWithEmail(project.id, member.email, permission);
+      await refreshSharedMembers(project.id);
+      setInviteStatus(`Access updated for ${member.email}.`);
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : 'Unable to update project access.');
+    } finally {
+      setMemberActionEmail(null);
+    }
+  };
+
+  const handleRemoveAccess = async (member: ProjectShareMember) => {
+    if (!project) return;
+    setMemberActionEmail(member.email);
+    setInviteError(null);
+    setInviteStatus(null);
+    try {
+      await removeProjectShare(project.id, member.email);
+      await refreshSharedMembers(project.id);
+      setInviteStatus(`Access removed for ${member.email}.`);
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : 'Unable to remove project access.');
+    } finally {
+      setMemberActionEmail(null);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
@@ -105,7 +214,7 @@ export function ShareModal() {
       aria-modal="true"
       aria-labelledby="share-modal-title"
     >
-      <div className="w-full max-w-lg rounded-lg border border-[#27272A] bg-[#111113] text-[#FAFAFA] shadow-2xl">
+      <div className="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-lg border border-[#27272A] bg-[#111113] text-[#FAFAFA] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 border-b border-[#27272A] px-5 py-4">
           <div className="min-w-0">
@@ -167,7 +276,9 @@ export function ShareModal() {
 
                     <p className="mt-1.5 text-[11px] leading-relaxed text-[#71717A]">
                       {!enabled
-                        ? 'Only you can open this project.'
+                        ? sharedMembers.length > 0
+                          ? 'Only you and the accounts listed below can open this project.'
+                          : 'Only you can open this project.'
                         : access === 'authenticated'
                           ? 'Public view requires visitors to sign in with a PaperBuild or Google account.'
                           : 'Anyone on the internet with this link can view the source and PDF without an account.'}
@@ -218,6 +329,99 @@ export function ShareModal() {
                 </div>
               </div>
             )}
+
+            <section className="rounded-md border border-[#27272A] bg-[#09090B] p-3">
+              <div className="text-xs font-medium text-[#FAFAFA]">Share with specific people</div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[#71717A]">
+                Only existing PaperBuild accounts can be added. Shared projects appear in the recipient&apos;s
+                Projects list. No email notification is sent.
+              </p>
+
+              {!supabaseUser ? (
+                <p className="mt-3 rounded border border-amber-400/20 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+                  Sign in with a PaperBuild account and configure Supabase cloud storage to share by email.
+                </p>
+              ) : canManageSharing ? (
+                <>
+                  <form onSubmit={(event) => void handleShareWithEmail(event)} className="mt-3 flex flex-wrap gap-2">
+                    <input
+                      type="email"
+                      required
+                      value={inviteEmail}
+                      onChange={(event) => setInviteEmail(event.target.value)}
+                      placeholder="person@example.com"
+                      aria-label="Account email to share with"
+                      disabled={memberActionEmail !== null}
+                      className="h-9 min-w-[180px] flex-1 rounded-md border border-[#27272A] bg-[#111113] px-3 text-xs text-[#FAFAFA] placeholder-[#71717A] outline-none focus:border-[#52525B] disabled:opacity-50"
+                    />
+                    <select
+                      aria-label="Permission for new share"
+                      value={invitePermission}
+                      onChange={(event) => setInvitePermission(event.target.value as 'viewer' | 'editor')}
+                      disabled={memberActionEmail !== null}
+                      className="h-9 rounded-md border border-[#27272A] bg-[#111113] px-2 text-xs text-[#FAFAFA] outline-none"
+                    >
+                      <option value="viewer">Can view</option>
+                      <option value="editor">Can edit</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={memberActionEmail !== null || !inviteEmail.trim()}
+                      className="h-9 rounded-md bg-[#FAFAFA] px-3 text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#E4E4E7] disabled:opacity-50"
+                    >
+                      {memberActionEmail === inviteEmail.trim() ? 'Sharing…' : 'Share'}
+                    </button>
+                  </form>
+
+                  <div className="mt-3 space-y-2 border-t border-[#27272A] pt-3">
+                    {loadingMembers ? (
+                      <div className="flex items-center gap-2 text-[11px] text-[#A1A1AA]">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        Loading access…
+                      </div>
+                    ) : sharedMembers.length > 0 ? (
+                      sharedMembers.map((member) => (
+                        <div key={member.email} className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate text-xs text-[#D4D4D8]">{member.email}</span>
+                          <select
+                            aria-label={`Access for ${member.email}`}
+                            value={member.permission}
+                            disabled={memberActionEmail !== null}
+                            onChange={(event) =>
+                              void handlePermissionChange(member, event.target.value as 'viewer' | 'editor')
+                            }
+                            className="h-8 rounded border border-[#27272A] bg-[#111113] px-2 text-[11px] text-[#FAFAFA] outline-none"
+                          >
+                            <option value="viewer">Can view</option>
+                            <option value="editor">Can edit</option>
+                          </select>
+                          <button
+                            type="button"
+                            aria-label={`Remove access for ${member.email}`}
+                            title="Remove access"
+                            disabled={memberActionEmail !== null}
+                            onClick={() => void handleRemoveAccess(member)}
+                            className="rounded border border-[#27272A] p-1.5 text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#EF4444] disabled:opacity-50"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-[11px] text-[#71717A]">No accounts have access yet.</p>
+                    )}
+                  </div>
+                  {inviteError && (
+                    <p role="alert" className="mt-2 text-[11px] text-[#FCA5A5]">{inviteError}</p>
+                  )}
+                  {inviteStatus && !inviteError && (
+                    <p role="status" className="mt-2 text-[11px] text-[#86EFAC]">{inviteStatus}</p>
+                  )}
+                </>
+              ) : (
+                <p className="mt-3 text-[11px] text-[#71717A]">Only the project owner can manage access.</p>
+              )}
+            </section>
 
             <div className="flex items-start justify-between gap-4 rounded-md border border-[#27272A] bg-[#09090B] p-3">
               <div>

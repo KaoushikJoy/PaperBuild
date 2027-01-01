@@ -155,6 +155,10 @@ export interface ProjectMeta {
   slug: string;
   rootFile: string;
   engine: TexEngine;
+  ownerId?: string;
+  ownerEmail?: string;
+  ownerName?: string;
+  shareRole?: 'owner' | 'editor' | 'viewer';
   driveFolderId?: string;
   lastSyncedAt?: number;
   shareEnabled?: boolean;

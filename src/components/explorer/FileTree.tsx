@@ -95,6 +95,8 @@ export function FileTree() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const tree = useMemo(() => buildTree(entries), [entries]);
+  const isReadOnly = activeProject?.shareRole === 'viewer';
+  const canManageProject = !activeProject?.shareRole || activeProject.shareRole === 'owner';
 
   const submitCreate = async () => {
     const val = creatingValue.trim();
@@ -123,7 +125,7 @@ export function FileTree() {
     const isExpanded = expanded[node.path] ?? true;
     const isActive = node.path === activeTabPath;
     const isRootTex = activeProject?.rootFile === node.path;
-    const isRenaming = renamingPath === node.path;
+    const isRenaming = !isReadOnly && renamingPath === node.path;
 
     return (
       <div key={node.path}>
@@ -187,7 +189,7 @@ export function FileTree() {
               </button>
 
               <div className="hidden items-center gap-0.5 group-hover:flex">
-                {node.type === 'file' && node.path.endsWith('.tex') && !isRootTex && (
+                {canManageProject && node.type === 'file' && node.path.endsWith('.tex') && !isRootTex && (
                   <button
                     type="button"
                     onClick={() => void setProjectRootFile(node.path)}
@@ -197,25 +199,29 @@ export function FileTree() {
                     <Star className="h-3 w-3" />
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRenamingPath(node.path);
-                    setRenamingValue(node.path);
-                  }}
-                  title="Rename"
-                  className="rounded p-1 text-[#71717A] hover:bg-[#27272A] hover:text-[#FAFAFA]"
-                >
-                  <Pencil className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => deleteVfsPath(node.path)}
-                  title="Delete"
-                  className="rounded p-1 text-[#71717A] hover:bg-[#27272A] hover:text-[#EF4444]"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
+                {!isReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingPath(node.path);
+                        setRenamingValue(node.path);
+                      }}
+                      title="Rename"
+                      className="rounded p-1 text-[#71717A] hover:bg-[#27272A] hover:text-[#FAFAFA]"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteVfsPath(node.path)}
+                      title="Delete"
+                      className="rounded p-1 text-[#71717A] hover:bg-[#27272A] hover:text-[#EF4444]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
               </div>
             </>
           )}
@@ -229,6 +235,7 @@ export function FileTree() {
   return (
     <div
       onDragOver={(e) => {
+        if (isReadOnly) return;
         e.preventDefault();
         setIsDragging(true);
       }}
@@ -236,7 +243,7 @@ export function FileTree() {
       onDrop={(e) => {
         e.preventDefault();
         setIsDragging(false);
-        if (e.dataTransfer.files.length > 0) {
+        if (!isReadOnly && e.dataTransfer.files.length > 0) {
           void uploadAssetFiles(e.dataTransfer.files);
         }
       }}
@@ -244,7 +251,8 @@ export function FileTree() {
     >
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#27272A] px-3">
         <span className="text-xs font-semibold text-[#FAFAFA]">Explorer</span>
-        <div className="flex items-center gap-0.5">
+        {!isReadOnly && (
+          <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => {
@@ -287,10 +295,11 @@ export function FileTree() {
               }
             }}
           />
-        </div>
+          </div>
+        )}
       </div>
 
-      {creatingMode && (
+      {creatingMode && !isReadOnly && (
         <div className="border-b border-[#27272A] bg-[#09090B] p-2">
           <input
             autoFocus
@@ -323,7 +332,7 @@ export function FileTree() {
             <ExternalLink className="h-3 w-3 shrink-0" />
           </a>
         ) : (
-          <span>Drop images, .tex, or .zip here</span>
+          <span>{isReadOnly ? 'View-only shared project' : 'Drop images, .tex, or .zip here'}</span>
         )}
       </div>
     </div>

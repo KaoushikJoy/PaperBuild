@@ -265,7 +265,11 @@ function scheduleSyncDebounced(get: () => IdeState) {
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
   syncDebounceTimer = setTimeout(() => {
     const state = get();
-    if (state.accessToken && !state.offlineMode) {
+    if (
+      state.accessToken &&
+      !state.offlineMode &&
+      (!state.activeProject?.shareRole || state.activeProject.shareRole === 'owner')
+    ) {
       void state.syncDriveNow();
     }
   }, 1500);
@@ -273,7 +277,10 @@ function scheduleSyncDebounced(get: () => IdeState) {
   if (shareDebounceTimer) clearTimeout(shareDebounceTimer);
   shareDebounceTimer = setTimeout(() => {
     const state = get();
-    if (state.activeProject?.shareEnabled) {
+    if (
+      state.activeProject?.shareEnabled &&
+      (!state.activeProject.shareRole || state.activeProject.shareRole === 'owner')
+    ) {
       void state.syncActiveProjectShareSnapshot();
     }
   }, 1200);
@@ -580,7 +587,19 @@ export const useIdeStore = create<IdeState>((set, get) => ({
   setAuthNotice: (msg) => set({ authNotice: msg }),
 
   goToProjectsPage: async () => {
-    const projects = await vfs.listProjects();
+    const supaUser = get().supabaseUser;
+    let projects: ProjectMeta[];
+    try {
+      projects = supaUser
+        ? await syncWorkspaceWithSupabase(supaUser.id)
+        : await vfs.listProjects();
+    } catch (error) {
+      set({
+        currentPage: 'projects',
+        authNotice: `Could not refresh projects: ${getWorkspaceLoadErrorMessage(error)}`,
+      });
+      return;
+    }
     const counts: Record<string, number> = {};
     for (const p of projects) {
       const files = await vfs.listFiles(p.id, false);
@@ -597,6 +616,10 @@ export const useIdeStore = create<IdeState>((set, get) => ({
   deleteProjectById: (projectId) => {
     const target = get().projects.find((p) => p.id === projectId);
     if (!target) return;
+    if (target.shareRole && target.shareRole !== 'owner') {
+      set({ authNotice: 'Only the project owner can delete a shared project.' });
+      return;
+    }
     get().requestConfirm({
       title: 'Delete project',
       message: `Permanently remove "${target.name}" and all of its files from your workspace${
@@ -638,6 +661,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         slug: slugifyProjectName(STARTER_PROJECT_NAME),
         rootFile: 'main.tex',
         engine: get().defaultTexEngine,
+        ...(supaUser ? { ownerId: supaUser.id, shareRole: 'owner' as const } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -669,12 +693,14 @@ export const useIdeStore = create<IdeState>((set, get) => ({
     const clean = name.trim() || 'Untitled Paper';
     const id = crypto.randomUUID().slice(0, 8);
     const now = Date.now();
+    const supaUser = get().supabaseUser;
     const project: ProjectMeta = {
       id,
       name: clean,
       slug: slugifyProjectName(clean),
       rootFile: 'main.tex',
       engine: get().defaultTexEngine,
+      ...(supaUser ? { ownerId: supaUser.id, shareRole: 'owner' as const } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -706,7 +732,6 @@ Begin drafting your manuscript in PaperBuild.
     );
     await ensureGitRepo(id);
 
-    const supaUser = get().supabaseUser;
     if (supaUser) {
       await pushProjectToSupabase(supaUser.id, project);
     }
@@ -735,11 +760,15 @@ Begin drafting your manuscript in PaperBuild.
       compileResult: null,
       agentMessages: [],
       changeSets: [],
-      driveFolderUrl: syncIdx.driveFolderUrl ?? null,
+      driveFolderUrl:
+        !project.shareRole || project.shareRole === 'owner' ? syncIdx.driveFolderUrl ?? null : null,
     });
     await get().refreshFiles();
     await get().refreshGit();
-    if ((await getAccessToken()) ?? get().accessToken) {
+    if (
+      (!project.shareRole || project.shareRole === 'owner') &&
+      ((await getAccessToken()) ?? get().accessToken)
+    ) {
       await get().syncDriveNow();
     }
     await get().compileProject();
@@ -748,6 +777,10 @@ Begin drafting your manuscript in PaperBuild.
   renameActiveProject: async (name) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole && project.shareRole !== 'owner') {
+      set({ authNotice: 'Only the project owner can rename this project.' });
+      return;
+    }
     const clean = name.trim();
     if (!clean || clean === project.name) return;
     const updated: ProjectMeta = {
@@ -769,6 +802,10 @@ Begin drafting your manuscript in PaperBuild.
   setProjectEngine: async (engine) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole && project.shareRole !== 'owner') {
+      set({ authNotice: 'Only the project owner can change project settings.' });
+      return;
+    }
     const updated = { ...project, engine, updatedAt: Date.now() };
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
@@ -782,6 +819,10 @@ Begin drafting your manuscript in PaperBuild.
   setProjectRootFile: async (rootFile) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole && project.shareRole !== 'owner') {
+      set({ authNotice: 'Only the project owner can change project settings.' });
+      return;
+    }
     const updated = { ...project, rootFile, updatedAt: Date.now() };
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
@@ -822,6 +863,10 @@ Begin drafting your manuscript in PaperBuild.
   updateFileInMemory: async (path, content) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole === 'viewer') {
+      set({ authNotice: 'This project is shared with you as view-only.' });
+      return;
+    }
     const written = await vfs.writeFile(project.id, path, content, 'text');
     const supaUser = get().supabaseUser;
     if (supaUser) {
@@ -845,6 +890,10 @@ Begin drafting your manuscript in PaperBuild.
   createNewFile: async (rawPath, content = '') => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole === 'viewer') {
+      set({ authNotice: 'This project is shared with you as view-only.' });
+      return;
+    }
     const path = normalizeVfsPath(rawPath);
     const kind = isBinaryExtension(path) ? 'binary' : 'text';
     const written = await vfs.writeFile(project.id, path, content, kind);
@@ -861,6 +910,10 @@ Begin drafting your manuscript in PaperBuild.
   createNewFolder: async (rawPath) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole === 'viewer') {
+      set({ authNotice: 'This project is shared with you as view-only.' });
+      return;
+    }
     const path = normalizeVfsPath(rawPath);
     await vfs.mkdir(project.id, path);
     await get().refreshFiles();
@@ -869,12 +922,16 @@ Begin drafting your manuscript in PaperBuild.
   renameVfsPath: async (oldRawPath, newRawPath) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole === 'viewer') {
+      set({ authNotice: 'This project is shared with you as view-only.' });
+      return;
+    }
     const oldPath = normalizeVfsPath(oldRawPath);
     const newPath = normalizeVfsPath(newRawPath);
     await vfs.rename(project.id, oldPath, newPath);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await deleteSupabaseFile(supaUser.id, project.id, oldPath);
+      await deleteSupabaseFile(project.id, oldPath);
       await pushProjectToSupabase(supaUser.id, project);
     }
     set((s) => ({
@@ -894,6 +951,10 @@ Begin drafting your manuscript in PaperBuild.
   deleteVfsPath: (rawPath) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole === 'viewer') {
+      set({ authNotice: 'This project is shared with you as view-only.' });
+      return;
+    }
     const path = normalizeVfsPath(rawPath);
     get().requestConfirm({
       title: 'Delete file from workspace',
@@ -904,7 +965,7 @@ Begin drafting your manuscript in PaperBuild.
         await vfs.deleteFile(project.id, path);
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          await deleteSupabaseFile(supaUser.id, project.id, path);
+          await deleteSupabaseFile(project.id, path);
         }
         set((s) => {
           const nextTabs = s.openTabs.filter((t) => t !== path && !t.startsWith(`${path}/`));
@@ -926,6 +987,10 @@ Begin drafting your manuscript in PaperBuild.
   uploadAssetFiles: async (fileList) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole === 'viewer') {
+      set({ authNotice: 'This project is shared with you as view-only.' });
+      return;
+    }
     const files = Array.from(fileList);
     for (const file of files) {
       if (file.name.toLowerCase().endsWith('.zip')) {
@@ -978,6 +1043,10 @@ Begin drafting your manuscript in PaperBuild.
   importProjectZip: async (file) => {
     const project = get().activeProject;
     if (!project) return;
+    if (project.shareRole === 'viewer') {
+      set({ authNotice: 'This project is shared with you as view-only.' });
+      return;
+    }
     await vfs.importZip(project.id, file);
     const supaUser = get().supabaseUser;
     if (supaUser) {
@@ -1283,7 +1352,7 @@ Begin drafting your manuscript in PaperBuild.
               if (op.type === 'delete') {
                 await vfs.deleteFile(project.id, op.path);
                 if (supaUser) {
-                  await deleteSupabaseFile(supaUser.id, project.id, op.path);
+                  await deleteSupabaseFile(project.id, op.path);
                 }
               } else {
                 const content = op.proposedContent ?? '';
@@ -1400,7 +1469,7 @@ Begin drafting your manuscript in PaperBuild.
     if (op.type === 'delete') {
       await vfs.deleteFile(project.id, op.path);
       if (supaUser) {
-        await deleteSupabaseFile(supaUser.id, project.id, op.path);
+        await deleteSupabaseFile(project.id, op.path);
       }
     } else {
       const content = op.proposedContent ?? '';
@@ -1741,12 +1810,14 @@ Begin drafting your manuscript in PaperBuild.
     const id = crypto.randomUUID().slice(0, 8);
     const now = Date.now();
     const copyName = `${projectInfo.name} (Copy)`;
+    const supaUser = get().supabaseUser;
     const cloned: ProjectMeta = {
       id,
       name: copyName,
       slug: slugifyProjectName(copyName),
       rootFile: projectInfo.rootFile,
       engine: projectInfo.engine,
+      ...(supaUser ? { ownerId: supaUser.id, shareRole: 'owner' as const } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -1759,7 +1830,6 @@ Begin drafting your manuscript in PaperBuild.
       }
     }
     await ensureGitRepo(id);
-    const supaUser = get().supabaseUser;
     if (supaUser) {
       await pushProjectToSupabase(supaUser.id, cloned);
     }

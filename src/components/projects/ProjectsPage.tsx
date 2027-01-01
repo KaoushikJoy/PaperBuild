@@ -48,7 +48,13 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
     return projects.filter((p) => {
       if (engineFilter !== 'all' && p.engine !== engineFilter) return false;
       if (!q) return true;
-      return p.name.toLowerCase().includes(q) || p.slug.toLowerCase().includes(q) || p.rootFile.toLowerCase().includes(q);
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q) ||
+        p.rootFile.toLowerCase().includes(q) ||
+        p.ownerEmail?.toLowerCase().includes(q) === true ||
+        p.ownerName?.toLowerCase().includes(q) === true
+      );
     });
   }, [projects, query, engineFilter]);
 
@@ -261,6 +267,10 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
               <div className="divide-y divide-[#27272A]">
                 {filteredProjects.map((project) => {
                   const fileCount = projectFileCounts[project.id] ?? 1;
+                  const isSharedWithMe = Boolean(project.shareRole && project.shareRole !== 'owner');
+                  const ownerLabel = project.ownerName
+                    ? `${project.ownerName}${project.ownerEmail ? ` · ${project.ownerEmail}` : ''}`
+                    : project.ownerEmail || 'PaperBuild user';
                   const updatedStr = new Date(project.updatedAt).toLocaleString([], {
                     month: 'short',
                     day: 'numeric',
@@ -303,22 +313,32 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
                               </span>
                             </>
                           )}
+                          {isSharedWithMe && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-violet-300">
+                                Shared by {ownerLabel} · {project.shareRole === 'editor' ? 'Can edit' : 'View only'}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </button>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openShareModal(project.id)}
-                          title="Share project"
-                          className={`rounded border p-2 transition-colors ${
-                            project.shareEnabled
-                              ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#22C55E] hover:bg-[#22C55E]/20'
-                              : 'border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]'
-                          }`}
-                        >
-                          <Share2 className="h-3.5 w-3.5" />
-                        </button>
+                        {!isSharedWithMe && (
+                          <button
+                            type="button"
+                            onClick={() => openShareModal(project.id)}
+                            title="Share project"
+                            className={`rounded border p-2 transition-colors ${
+                              project.shareEnabled
+                                ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#22C55E] hover:bg-[#22C55E]/20'
+                                : 'border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]'
+                            }`}
+                          >
+                            <Share2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleExportProject(project.id, project.slug)}
@@ -327,14 +347,16 @@ export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: Proje
                         >
                           <Download className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteProjectById(project.id)}
-                          title="Delete project"
-                          className="rounded border border-[#27272A] bg-[#09090B] p-2 text-[#A1A1AA] transition-colors hover:text-[#EF4444]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {!isSharedWithMe && (
+                          <button
+                            type="button"
+                            onClick={() => deleteProjectById(project.id)}
+                            title="Delete project"
+                            className="rounded border border-[#27272A] bg-[#09090B] p-2 text-[#A1A1AA] transition-colors hover:text-[#EF4444]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void openProjectInEditor(project.id)}

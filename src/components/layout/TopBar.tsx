@@ -61,6 +61,9 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
   const [showExportMenu, setShowExportMenu] = useState(false);
 
   const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const canManageProject = !activeProject?.shareRole || activeProject.shareRole === 'owner';
+  const canSyncDrive = !activeProject?.shareRole || activeProject.shareRole === 'owner';
+  const isReadOnly = activeProject?.shareRole === 'viewer';
 
   const texFiles = useMemo(
     () => entries.filter((e) => e.type === 'file' && e.path.endsWith('.tex')).map((e) => e.path),
@@ -129,7 +132,7 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
 
         {/* Inline project title + project switcher */}
         <div className="relative flex items-center gap-1 min-w-0">
-          {editingTitle && activeProject ? (
+          {editingTitle && activeProject && canManageProject ? (
             <input
               autoFocus
               value={titleDraft}
@@ -152,13 +155,13 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
               type="button"
               onClick={() => setShowProjectMenu((v) => !v)}
               onDoubleClick={() => {
-                if (activeProject) {
+                if (activeProject && canManageProject) {
                   setTitleDraft(activeProject.name);
                   setEditingTitle(true);
                   setShowProjectMenu(false);
                 }
               }}
-              title="Click to switch projects · Double-click to rename"
+              title={canManageProject ? 'Click to switch projects · Double-click to rename' : 'Shared project'}
               className="max-w-[120px] truncate rounded px-2 py-1 text-left font-medium text-[#FAFAFA] transition-colors hover:bg-[#18181B] sm:max-w-[200px]"
             >
               {activeProject?.name ?? 'Workspace'}
@@ -218,7 +221,7 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
         </div>
 
         {/* Drive Sync status / trigger */}
-        {accessToken ? (
+        {canSyncDrive && (accessToken ? (
           <button
             type="button"
             onClick={() => void syncDriveNow()}
@@ -239,7 +242,7 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
             <Cloud className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">Connect Drive</span>
           </button>
-        )}
+        ))}
       </div>
 
       {/* Right zone: Engine, Root file, Compile, Export, Inspector & Preview toggles */}
@@ -248,6 +251,7 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
           <>
             <select
               aria-label="TeX Engine"
+              disabled={!canManageProject}
               value={activeProject.engine}
               onChange={(e) => void setProjectEngine(e.target.value as TexEngine)}
               className="h-7 max-w-[100px] rounded border border-[#27272A] bg-[#09090B] px-1.5 font-mono text-[11px] text-[#FAFAFA] outline-none xl:max-w-none xl:px-2"
@@ -259,6 +263,7 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
 
             <select
               aria-label="Root TeX File"
+              disabled={!canManageProject}
               value={activeProject.rootFile}
               onChange={(e) => void setProjectRootFile(e.target.value)}
               className="hidden h-7 max-w-[140px] rounded border border-[#27272A] bg-[#09090B] px-2 font-mono text-[11px] text-[#FAFAFA] outline-none xl:block"
@@ -316,17 +321,19 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
                 <FolderArchive className="h-3.5 w-3.5 text-[#A1A1AA]" />
                 <span>Export ZIP</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowExportMenu(false);
-                  zipInputRef.current?.click();
-                }}
-                className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-[#FAFAFA] hover:bg-[#18181B]"
-              >
-                <FolderArchive className="h-3.5 w-3.5 text-[#A1A1AA]" />
-                <span>Import ZIP...</span>
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    zipInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-[#FAFAFA] hover:bg-[#18181B]"
+                >
+                  <FolderArchive className="h-3.5 w-3.5 text-[#A1A1AA]" />
+                  <span>Import ZIP...</span>
+                </button>
+              )}
             </div>
           )}
           <input
@@ -374,7 +381,7 @@ export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps
           <span className="hidden xl:inline">Preview</span>
         </button>
 
-        {activeProject && (
+        {activeProject && canManageProject && (
           <button
             type="button"
             onClick={() => openShareModal(activeProject.id)}

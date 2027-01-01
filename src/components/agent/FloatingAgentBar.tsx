@@ -19,6 +19,7 @@ const MODE_OPTIONS: Array<{ id: AgentMode; label: string; desc: string }> = [
 ];
 
 export function FloatingAgentBar() {
+  const activeProject = useIdeStore((s) => s.activeProject);
   const agentMode = useIdeStore((s) => s.agentMode);
   const setAgentMode = useIdeStore((s) => s.setAgentMode);
   const agentProvider = useIdeStore((s) => s.agentProvider);
@@ -94,6 +95,8 @@ export function FloatingAgentBar() {
   };
 
   const pendingOps = changeSets.flatMap((cs) => cs.operations).filter((op) => op.status === 'pending');
+
+  if (activeProject?.shareRole === 'viewer') return null;
 
   if (isMobileCollapsed) {
     return (

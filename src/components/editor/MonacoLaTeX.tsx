@@ -20,6 +20,7 @@ if (typeof self !== 'undefined') {
 loader.config({ monaco });
 
 export function MonacoLaTeX() {
+  const activeProject = useIdeStore((s) => s.activeProject);
   const activeTabPath = useIdeStore((s) => s.activeTabPath);
   const entries = useIdeStore((s) => s.entries);
   const changeSets = useIdeStore((s) => s.changeSets);
@@ -441,7 +442,7 @@ export function MonacoLaTeX() {
             });
           }}
           options={{
-            readOnly: isInlineDiffActive,
+            readOnly: isInlineDiffActive || activeProject?.shareRole === 'viewer',
             codeLens: true,
             fontFamily: 'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace',
             fontSize: 13,
