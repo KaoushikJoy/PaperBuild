@@ -203,7 +203,7 @@ You can configure either or both providers in `.env` and switch between them at 
 4. Enable and configure Google under **Authentication -> Providers**. Supabase Auth is the primary Google login; copy the Supabase callback URL shown there into the Google OAuth client's authorized redirect URIs.
 5. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` and restart the dev server.
 6. Set the deployed app URL as the Supabase **Site URL** and add it under **Authentication -> URL Configuration -> Redirect URLs**.
-7. Set `SUPABASE_SERVICE_ROLE_KEY` as a server-side environment variable in your host (including Vercel); it is required for account deletion, auth links, and securely managing Drive connection records. The Vercel API function is exposed under `/api/*`; do not add the service-role key as a `VITE_` variable.
+7. Set `SUPABASE_SERVICE_ROLE_KEY` as a server-side environment variable in your host (including Vercel); it is required for account deletion, auth links, and securely managing Drive connection records. Vercel routes `/api/*` through `vercel.json` to the Express handler in `api/index.ts`, so include both files in the deployment. Do not add the service-role key as a `VITE_` variable.
 
 #### Configure Resend for auth email
 
