@@ -39,6 +39,7 @@ export function FloatingAgentBar() {
   const [prompt, setPrompt] = useState('');
   const [isExpanded, setIsExpanded] = useState(false);
   const [openMenu, setOpenMenu] = useState<'mode' | 'provider' | null>(null);
+  const [isMobileCollapsed, setIsMobileCollapsed] = useState(() => window.innerWidth < 640);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -46,6 +47,13 @@ export function FloatingAgentBar() {
   useEffect(() => {
     void loadAgentProviders();
   }, [loadAgentProviders]);
+
+  useEffect(() => {
+    const mobileLayout = window.matchMedia('(max-width: 639px)');
+    const updateMobileLayout = () => setIsMobileCollapsed(mobileLayout.matches);
+    mobileLayout.addEventListener('change', updateMobileLayout);
+    return () => mobileLayout.removeEventListener('change', updateMobileLayout);
+  }, []);
 
   // Close upward menus when clicking outside
   useEffect(() => {
@@ -87,8 +95,24 @@ export function FloatingAgentBar() {
 
   const pendingOps = changeSets.flatMap((cs) => cs.operations).filter((op) => op.status === 'pending');
 
+  if (isMobileCollapsed) {
+    return (
+      <div className="pointer-events-none absolute bottom-4 left-4 z-0 sm:hidden">
+        <button
+          type="button"
+          onClick={() => setIsMobileCollapsed(false)}
+          aria-label="Open AI chat"
+          title="Open AI chat"
+          className="pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-[#111113]/90 text-[#FAFAFA] shadow-xl backdrop-blur-xl transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+        >
+          <Sparkles className="h-5 w-5" />
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4">
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-0 flex justify-center px-4 xl:z-30">
       <div
         ref={rootRef}
         className="pointer-events-auto flex w-full max-w-2xl flex-col rounded-2xl border border-white/15 bg-[#111113]/65 text-xs text-[#FAFAFA] shadow-[0_16px_48px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-2xl backdrop-saturate-150"
@@ -357,13 +381,24 @@ export function FloatingAgentBar() {
               </div>
             </div>
 
-            {activeProviderInfo && !activeProviderInfo.configured && (
-              <span className="truncate text-[10px] text-amber-300/90">
-                {agentProvider === 'openai-compatible'
-                  ? 'Set OPENAI_COMPAT_API_KEY in Secrets'
-                  : 'Set GEMINI_API_KEY in Secrets'}
-              </span>
-            )}
+            <div className="flex min-w-0 items-center gap-2">
+              {activeProviderInfo && !activeProviderInfo.configured && (
+                <span className="hidden truncate text-[10px] text-amber-300/90 sm:inline">
+                  {agentProvider === 'openai-compatible'
+                    ? 'Set OPENAI_COMPAT_API_KEY in Secrets'
+                    : 'Set GEMINI_API_KEY in Secrets'}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsMobileCollapsed(true)}
+                aria-label="Hide AI chat"
+                title="Hide AI chat"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-[#D4D4D8] transition-colors hover:bg-white/10 sm:hidden"
+              >
+                <ChevronDown className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </form>
       </div>
