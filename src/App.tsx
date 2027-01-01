@@ -19,7 +19,7 @@ import { PdfViewer } from './components/preview/PdfViewer.tsx';
 import { ProjectsPage } from './components/projects/ProjectsPage.tsx';
 import { PublicShareView } from './components/share/PublicShareView.tsx';
 import { ShareModal } from './components/share/ShareModal.tsx';
-import { WorkspaceSettingsModal } from './components/share/WorkspaceSettingsModal.tsx';
+import { SettingsModal } from './components/settings/SettingsModal.tsx';
 import {
   getCurrentSupabaseSession,
   signInWithGoogleOAuth,
@@ -224,7 +224,7 @@ export default function App() {
       <>
         <ProjectsPage onConnectGoogle={() => void handleConnectGoogleDrive()} />
         <ShareModal />
-        <WorkspaceSettingsModal />
+        <SettingsModal />
         <ConfirmDialog />
       </>
     );
@@ -273,7 +273,7 @@ export default function App() {
 
       <DiffPreviewModal />
       <ShareModal />
-      <WorkspaceSettingsModal />
+      <SettingsModal />
       <ConfirmDialog />
     </div>
   );

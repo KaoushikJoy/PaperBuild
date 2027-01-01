@@ -1,5 +1,4 @@
 import {
-  ArrowLeft,
   Check,
   Copy,
   ExternalLink,
@@ -7,8 +6,6 @@ import {
   Loader2,
   Lock,
   RefreshCw,
-  Settings,
-  ShieldCheck,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -21,9 +18,7 @@ export function ShareModal() {
   const shareModalProjectId = useIdeStore((s) => s.shareModalProjectId);
   const projects = useIdeStore((s) => s.projects);
   const activeProject = useIdeStore((s) => s.activeProject);
-  const defaultShareAccess = useIdeStore((s) => s.defaultShareAccess);
   const closeShareModal = useIdeStore((s) => s.closeShareModal);
-  const setDefaultShareAccess = useIdeStore((s) => s.setDefaultShareAccess);
   const updateProjectShareSettings = useIdeStore((s) => s.updateProjectShareSettings);
 
   const project =
@@ -31,7 +26,6 @@ export function ShareModal() {
     projects.find((p) => p.id === shareModalProjectId) ??
     null;
 
-  const [tab, setTab] = useState<'share' | 'settings'>('share');
   const [enabled, setEnabled] = useState(false);
   const [access, setAccess] = useState<ShareAccessLevel>('public');
   const [allowDownload, setAllowDownload] = useState(true);
@@ -42,9 +36,8 @@ export function ShareModal() {
 
   useEffect(() => {
     if (!project) return;
-    setTab('share');
     setEnabled(Boolean(project.shareEnabled));
-    setAccess(project.shareAccess ?? defaultShareAccess);
+    setAccess(project.shareAccess ?? 'public');
     setAllowDownload(project.shareAllowDownload ?? true);
     setCopied(false);
     setErrorMsg(null);
@@ -115,56 +108,27 @@ export function ShareModal() {
       <div className="w-full max-w-lg rounded-lg border border-[#27272A] bg-[#111113] text-[#FAFAFA] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 border-b border-[#27272A] px-5 py-4">
-          <div className="flex min-w-0 items-center gap-2.5">
-            {tab === 'settings' && (
-              <button
-                type="button"
-                onClick={() => setTab('share')}
-                className="rounded p-1 text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA]"
-                title="Back to Share"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </button>
-            )}
-            <div className="min-w-0">
-              <h2 id="share-modal-title" className="truncate text-sm font-semibold text-[#FAFAFA]">
-                {tab === 'settings' ? 'Share settings' : `Share "${project.name}"`}
-              </h2>
-              <p className="mt-0.5 text-[11px] text-[#71717A]">
-                {tab === 'settings'
-                  ? 'Control public view account rules and viewer permissions'
-                  : 'Invite others to view your manuscript and compiled PDF'}
-              </p>
-            </div>
+          <div className="min-w-0">
+            <h2 id="share-modal-title" className="truncate text-sm font-semibold text-[#FAFAFA]">
+              Share "{project.name}"
+            </h2>
+            <p className="mt-0.5 text-[11px] text-[#71717A]">
+              Manage access and download permissions for this project
+            </p>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setTab((t) => (t === 'share' ? 'settings' : 'share'))}
-              title="Share settings"
-              className={`rounded p-1.5 transition-colors ${
-                tab === 'settings'
-                  ? 'bg-[#18181B] text-[#FAFAFA]'
-                  : 'text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA]'
-              }`}
-            >
-              <Settings className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={closeShareModal}
-              title="Close"
-              className="rounded p-1.5 text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={closeShareModal}
+            title="Close"
+            className="rounded p-1.5 text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA]"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
         {/* Body */}
-        {tab === 'share' ? (
-          <div className="space-y-5 px-5 py-4">
+        <div className="space-y-5 px-5 py-4">
             {/* General access block (Google Drive / Sheets pattern) */}
             <div>
               <div className="mb-2 text-xs font-medium text-[#D4D4D8]">General access</div>
@@ -255,6 +219,29 @@ export function ShareModal() {
               </div>
             )}
 
+            <div className="flex items-start justify-between gap-4 rounded-md border border-[#27272A] bg-[#09090B] p-3">
+              <div>
+                <div className="text-xs font-medium text-[#FAFAFA]">Allow download &amp; copy to workspace</div>
+                <p className="mt-1 text-[11px] text-[#71717A]">
+                  Let viewers download the compiled PDF, export a ZIP archive, or clone a copy to their workspace.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                aria-label="Allow download and copy to workspace"
+                disabled={saving}
+                checked={allowDownload}
+                onChange={(e) => {
+                  const nextAllow = e.target.checked;
+                  setAllowDownload(nextAllow);
+                  if (enabled) {
+                    void applyChanges({ enabled: true, access, allowDownload: nextAllow });
+                  }
+                }}
+                className="mt-1 h-4 w-4 accent-[#FAFAFA] cursor-pointer"
+              />
+            </div>
+
             {errorMsg && (
               <div className="rounded-md border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[#FCA5A5]">
                 {errorMsg}
@@ -267,94 +254,6 @@ export function ShareModal() {
               </div>
             )}
           </div>
-        ) : (
-          <div className="space-y-4 px-5 py-4">
-            {/* Project Public View Settings */}
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-4 rounded-md border border-[#27272A] bg-[#09090B] p-3">
-                <div>
-                  <div className="text-xs font-medium text-[#FAFAFA]">Require account for public view</div>
-                  <p className="mt-1 text-[11px] text-[#71717A]">
-                    When enabled, visitors opening this shared link must sign in before viewing the manuscript or PDF.
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  aria-label="Require account for public view"
-                  disabled={saving}
-                  checked={access === 'authenticated'}
-                  onChange={(e) => {
-                    const nextAccess: ShareAccessLevel = e.target.checked ? 'authenticated' : 'public';
-                    setAccess(nextAccess);
-                    if (enabled) {
-                      void applyChanges({ enabled: true, access: nextAccess, allowDownload });
-                    }
-                  }}
-                  className="mt-1 h-4 w-4 accent-[#FAFAFA] cursor-pointer"
-                />
-              </div>
-
-              <div className="flex items-start justify-between gap-4 rounded-md border border-[#27272A] bg-[#09090B] p-3">
-                <div>
-                  <div className="text-xs font-medium text-[#FAFAFA]">Allow download &amp; copy to workspace</div>
-                  <p className="mt-1 text-[11px] text-[#71717A]">
-                    Let public viewers download the compiled PDF, export a ZIP archive, or clone a copy to their workspace.
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  aria-label="Allow download and copy to workspace"
-                  disabled={saving}
-                  checked={allowDownload}
-                  onChange={(e) => {
-                    const nextAllow = e.target.checked;
-                    setAllowDownload(nextAllow);
-                    if (enabled) {
-                      void applyChanges({ enabled: true, access, allowDownload: nextAllow });
-                    }
-                  }}
-                  className="mt-1 h-4 w-4 accent-[#FAFAFA] cursor-pointer"
-                />
-              </div>
-            </div>
-
-            <div className="border-t border-[#27272A] pt-4">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[#D4D4D8]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#A1A1AA]" />
-                <span>Default setting for newly shared projects</span>
-              </div>
-              <p className="mt-1 text-[11px] text-[#71717A]">
-                Choose whether new public links allow anonymous access or require visitors to sign in.
-              </p>
-              <div className="mt-2.5 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDefaultShareAccess('public')}
-                  className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
-                    defaultShareAccess === 'public'
-                      ? 'border-[#FAFAFA] bg-[#18181B] text-[#FAFAFA]'
-                      : 'border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]'
-                  }`}
-                >
-                  <div className="font-medium">No account needed</div>
-                  <div className="mt-0.5 text-[10px] text-[#71717A]">Anyone with the link</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDefaultShareAccess('authenticated')}
-                  className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
-                    defaultShareAccess === 'authenticated'
-                      ? 'border-[#FAFAFA] bg-[#18181B] text-[#FAFAFA]'
-                      : 'border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]'
-                  }`}
-                >
-                  <div className="font-medium">Account required</div>
-                  <div className="mt-0.5 text-[10px] text-[#71717A]">Signed-in users only</div>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-[#27272A] px-5 py-3">

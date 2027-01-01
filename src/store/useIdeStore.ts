@@ -4,14 +4,18 @@ import { fetchAgentProviders, streamAgentStep } from '../agent/agentClient.ts';
 import {
   deleteSupabaseFile,
   deleteSupabaseProject,
-  fetchSupabaseDefaultShareAccess,
   pushProjectToSupabase,
   syncWorkspaceWithSupabase,
   upsertSupabaseFile,
-  upsertSupabaseDefaultShareAccess,
   upsertSupabaseProject,
 } from '../db/projectRepository.ts';
-import { signOutSupabase, type SupabaseUser } from '../db/supabaseAuth.ts';
+import {
+  signOutSupabase,
+  signOutSupabaseEverywhere,
+  deleteSupabaseAccount,
+  updateSupabaseDefaultTexEngine,
+  type SupabaseUser,
+} from '../db/supabaseAuth.ts';
 import { clearAccessToken, getAccessToken, logout } from '../drive/authClient.ts';
 import { DriveAuthError } from '../drive/driveClient.ts';
 import { loadSyncIndex, syncProjectWithDrive } from '../drive/syncEngine.ts';
@@ -27,11 +31,7 @@ import {
 } from '../git/gitEngine.ts';
 import { applyInlineHunkDecision } from '../lib/inlineDiff.ts';
 import { STARTER_FILES, STARTER_PROJECT_NAME } from '../lib/starterProject.ts';
-import {
-  getDefaultShareAccessSetting,
-  publishProjectShareToServer,
-  setDefaultShareAccessSetting,
-} from '../share/shareClient.ts';
+import { publishProjectShareToServer } from '../share/shareClient.ts';
 import type {
   AgentMessage,
   AgentMode,
@@ -133,8 +133,10 @@ interface IdeState {
 
   // Sharing
   shareModalProjectId: string | null;
-  defaultShareAccess: ShareAccessLevel;
-  showWorkspaceSettings: boolean;
+  showSettings: boolean;
+
+  // Preferences
+  defaultTexEngine: TexEngine;
 
   // Drive Sync
   syncState: SyncState;
@@ -155,6 +157,8 @@ interface IdeState {
   setSignedOut: () => void;
   enterOfflineWorkspace: () => Promise<void>;
   signOutUser: () => Promise<void>;
+  signOutEverywhere: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
   setAuthNotice: (msg: string | null) => void;
 
   goToProjectsPage: () => Promise<void>;
@@ -194,6 +198,7 @@ interface IdeState {
   setAgentMode: (mode: AgentMode) => void;
   setAgentProvider: (provider: AgentProviderId) => void;
   setAgentModel: (model: string) => void;
+  clearAgentConversation: () => void;
   loadAgentProviders: () => Promise<void>;
   runAgentPrompt: (prompt: string) => Promise<void>;
   stopAgentRun: () => void;
@@ -215,8 +220,8 @@ interface IdeState {
   closeConfirm: () => void;
   openShareModal: (projectId?: string) => void;
   closeShareModal: () => void;
-  setShowWorkspaceSettings: (v: boolean) => void;
-  setDefaultShareAccess: (access: ShareAccessLevel) => Promise<void>;
+  setShowSettings: (v: boolean) => void;
+  setDefaultTexEngine: (engine: TexEngine) => Promise<void>;
   updateProjectShareSettings: (
     projectId: string,
     patch: { enabled: boolean; access: ShareAccessLevel; allowDownload: boolean; rotateToken?: boolean }
@@ -234,6 +239,21 @@ interface IdeState {
 
 let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let shareDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+const DEFAULT_TEX_ENGINE_STORAGE_KEY = 'paperbuild_default_tex_engine';
+
+function getDefaultTexEngine(): TexEngine {
+  try {
+    const saved = localStorage.getItem(DEFAULT_TEX_ENGINE_STORAGE_KEY);
+    return saved === 'xelatex' || saved === 'lualatex' ? saved : 'pdflatex';
+  } catch {
+    return 'pdflatex';
+  }
+}
+
+function getUserDefaultTexEngine(user: SupabaseUser): TexEngine | null {
+  const value = user.user_metadata?.default_tex_engine;
+  return value === 'pdflatex' || value === 'xelatex' || value === 'lualatex' ? value : null;
+}
 
 function scheduleSyncDebounced(get: () => IdeState) {
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
@@ -345,8 +365,8 @@ export const useIdeStore = create<IdeState>((set, get) => ({
   confirmModal: null,
 
   shareModalProjectId: null,
-  defaultShareAccess: getDefaultShareAccessSetting(),
-  showWorkspaceSettings: false,
+  showSettings: false,
+  defaultTexEngine: getDefaultTexEngine(),
 
   syncState: 'OFFLINE',
   syncMessage: 'Local workspace',
@@ -396,6 +416,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       needsAuth: false,
       offlineMode: false,
       supabaseUser: supaUser,
+      defaultTexEngine: getUserDefaultTexEngine(supaUser) ?? s.defaultTexEngine,
       authNotice: null,
       syncState: s.accessToken ? 'IDLE' : 'OFFLINE',
       syncMessage: s.accessToken ? s.syncMessage : 'Supabase DB connected',
@@ -454,6 +475,62 @@ export const useIdeStore = create<IdeState>((set, get) => ({
     get().setSignedOut();
   },
 
+  signOutEverywhere: async () => {
+    await signOutSupabaseEverywhere();
+    try {
+      await logout();
+    } finally {
+      clearAccessToken();
+      get().setSignedOut();
+    }
+  },
+
+  deleteAccount: async () => {
+    const projectIds = await deleteSupabaseAccount();
+    const deletedIds = new Set(projectIds);
+    const localCleanup = await Promise.allSettled(projectIds.map((projectId) => vfs.deleteProject(projectId)));
+    const failedCleanupCount = localCleanup.filter((result) => result.status === 'rejected').length;
+    await get().signOutUser();
+
+    set((state) => {
+      const activeProjectDeleted = Boolean(state.activeProject && deletedIds.has(state.activeProject.id));
+      const projectFileCounts = { ...state.projectFileCounts };
+      for (const projectId of deletedIds) {
+        delete projectFileCounts[projectId];
+      }
+
+      return {
+        projects: state.projects.filter((project) => !deletedIds.has(project.id)),
+        projectFileCounts,
+        activeProject: activeProjectDeleted ? null : state.activeProject,
+        currentPage: activeProjectDeleted ? 'projects' : state.currentPage,
+        entries: activeProjectDeleted ? [] : state.entries,
+        openTabs: activeProjectDeleted ? [] : state.openTabs,
+        activeTabPath: activeProjectDeleted ? null : state.activeTabPath,
+        dirtyPaths: activeProjectDeleted ? {} : state.dirtyPaths,
+        cursorJump: activeProjectDeleted ? null : state.cursorJump,
+        compileResult: activeProjectDeleted ? null : state.compileResult,
+        syncTexHighlight: activeProjectDeleted ? null : state.syncTexHighlight,
+        showLogDrawer: activeProjectDeleted ? false : state.showLogDrawer,
+        gitStatuses: activeProjectDeleted ? [] : state.gitStatuses,
+        gitCommits: activeProjectDeleted ? [] : state.gitCommits,
+        gitUnifiedDiff: activeProjectDeleted ? '' : state.gitUnifiedDiff,
+        agentMessages: [],
+        changeSets: [],
+        confirmModal: null,
+        diffPreview: activeProjectDeleted ? null : state.diffPreview,
+        shareModalProjectId: null,
+        showSettings: false,
+        syncState: 'OFFLINE',
+        syncMessage: 'Account deleted',
+        authNotice:
+          failedCleanupCount > 0
+            ? `Account deleted, but ${failedCleanupCount} local project cache item(s) could not be removed from this browser.`
+            : null,
+      };
+    });
+  },
+
   setAuthNotice: (msg) => set({ authNotice: msg }),
 
   goToProjectsPage: async () => {
@@ -502,15 +579,6 @@ export const useIdeStore = create<IdeState>((set, get) => ({
 
   bootstrapWorkspace: async (landingPage = 'projects') => {
     const supaUser = get().supabaseUser;
-    if (supaUser) {
-      const savedAccess = await fetchSupabaseDefaultShareAccess(supaUser.id);
-      const access = savedAccess ?? get().defaultShareAccess;
-      if (!savedAccess) {
-        await upsertSupabaseDefaultShareAccess(supaUser.id, access);
-      }
-      setDefaultShareAccessSetting(access);
-      set({ defaultShareAccess: access });
-    }
     let projects = supaUser
       ? await syncWorkspaceWithSupabase(supaUser.id)
       : await vfs.listProjects();
@@ -523,7 +591,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         name: STARTER_PROJECT_NAME,
         slug: slugifyProjectName(STARTER_PROJECT_NAME),
         rootFile: 'main.tex',
-        engine: 'pdflatex',
+        engine: get().defaultTexEngine,
         createdAt: now,
         updatedAt: now,
       };
@@ -560,7 +628,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       name: clean,
       slug: slugifyProjectName(clean),
       rootFile: 'main.tex',
-      engine: 'pdflatex',
+      engine: get().defaultTexEngine,
       createdAt: now,
       updatedAt: now,
     };
@@ -1027,6 +1095,7 @@ Begin drafting your manuscript in PaperBuild.
   setAgentMode: (mode) => set({ agentMode: mode }),
   setAgentProvider: (provider) => set({ agentProvider: provider, agentModel: '' }),
   setAgentModel: (model) => set({ agentModel: model }),
+  clearAgentConversation: () => set({ agentMessages: [] }),
   loadAgentProviders: async () => {
     try {
       const providers = await fetchAgentProviders();
@@ -1501,20 +1570,16 @@ Begin drafting your manuscript in PaperBuild.
 
   closeShareModal: () => set({ shareModalProjectId: null }),
 
-  setShowWorkspaceSettings: (v) => set({ showWorkspaceSettings: v }),
+  setShowSettings: (v) => set({ showSettings: v }),
 
-  setDefaultShareAccess: async (access) => {
-    setDefaultShareAccessSetting(access);
-    set({ defaultShareAccess: access });
+  setDefaultTexEngine: async (engine) => {
     const supaUser = get().supabaseUser;
-    if (!supaUser) return;
-    try {
-      await upsertSupabaseDefaultShareAccess(supaUser.id, access);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Supabase preference save failed.';
-      console.error('Supabase preference save failed:', err);
-      set({ syncState: 'ERROR', syncMessage: message });
+    if (supaUser) {
+      await updateSupabaseDefaultTexEngine(engine);
+    } else {
+      localStorage.setItem(DEFAULT_TEX_ENGINE_STORAGE_KEY, engine);
     }
+    set({ defaultTexEngine: engine });
   },
 
   updateProjectShareSettings: async (projectId, patch) => {
@@ -1575,7 +1640,7 @@ Begin drafting your manuscript in PaperBuild.
     try {
       const serverRes = await publishProjectShareToServer(project, {
         enabled: true,
-        shareAccess: project.shareAccess ?? get().defaultShareAccess,
+        shareAccess: project.shareAccess ?? 'public',
         allowDownload: project.shareAllowDownload ?? true,
         ownerLabel,
       });

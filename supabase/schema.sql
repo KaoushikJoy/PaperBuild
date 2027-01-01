@@ -31,36 +31,6 @@ create unique index if not exists idx_projects_share_token
 create index if not exists idx_projects_owner_updated
   on public.projects(owner_id, updated_at desc);
 
-create table if not exists public.user_preferences (
-  owner_id uuid primary key references auth.users(id) on delete cascade,
-  default_share_access text not null default 'public'
-    check (default_share_access in ('public', 'authenticated')),
-  updated_at timestamptz not null default now()
-);
-
-alter table public.user_preferences enable row level security;
-
-drop policy if exists "Users can view their own preferences" on public.user_preferences;
-create policy "Users can view their own preferences"
-  on public.user_preferences for select
-  using (auth.uid() = owner_id);
-
-drop policy if exists "Users can insert their own preferences" on public.user_preferences;
-create policy "Users can insert their own preferences"
-  on public.user_preferences for insert
-  with check (auth.uid() = owner_id);
-
-drop policy if exists "Users can update their own preferences" on public.user_preferences;
-create policy "Users can update their own preferences"
-  on public.user_preferences for update
-  using (auth.uid() = owner_id)
-  with check (auth.uid() = owner_id);
-
-drop policy if exists "Users can delete their own preferences" on public.user_preferences;
-create policy "Users can delete their own preferences"
-  on public.user_preferences for delete
-  using (auth.uid() = owner_id);
-
 create table if not exists public.project_files (
   id text primary key,
   project_id text not null references public.projects(id) on delete cascade,
@@ -83,7 +53,7 @@ alter table public.project_files enable row level security;
 
 grant usage on schema public to authenticated;
 grant select, insert, update, delete
-  on table public.projects, public.project_files, public.user_preferences
+  on table public.projects, public.project_files
   to authenticated;
 
 drop policy if exists "Users can view their own projects" on public.projects;

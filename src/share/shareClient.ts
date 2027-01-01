@@ -9,25 +9,6 @@ import type {
 } from '../shared/types.ts';
 import { uint8ToBase64, vfs } from '../vfs/vfs.ts';
 
-const DEFAULT_SHARE_ACCESS_STORAGE_KEY = 'paperbuild_default_share_access';
-
-export function getDefaultShareAccessSetting(): ShareAccessLevel {
-  try {
-    const val = localStorage.getItem(DEFAULT_SHARE_ACCESS_STORAGE_KEY);
-    return val === 'authenticated' ? 'authenticated' : 'public';
-  } catch {
-    return 'public';
-  }
-}
-
-export function setDefaultShareAccessSetting(access: ShareAccessLevel): void {
-  try {
-    localStorage.setItem(DEFAULT_SHARE_ACCESS_STORAGE_KEY, access);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 export function buildShareUrl(shareToken: string): string {
   const url = new URL(window.location.href);
   url.search = '';

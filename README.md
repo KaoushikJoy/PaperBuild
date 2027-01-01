@@ -158,6 +158,7 @@ NODE_ENV=production npm start
 | `APP_URL` | Server | `""` | Public URL where the app is hosted (used for callbacks/links). |
 | `VITE_SUPABASE_URL` | Client | `""` | Your Supabase project URL. |
 | `VITE_SUPABASE_ANON_KEY` | Client | `""` | Your Supabase anonymous public key. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server | `""` | Supabase service-role key used only by the authenticated account-deletion endpoint. Never prefix it with `VITE_` or expose it to the browser. |
 | `VITE_FIREBASE_API_KEY` | Client/Server | `""` | Firebase Web API key (for Google Sign-In and shared link verification). |
 | `VITE_FIREBASE_AUTH_DOMAIN` | Client | `""` | Firebase Auth domain (`<project>.firebaseapp.com`). |
 | `VITE_FIREBASE_PROJECT_ID` | Client | `""` | Firebase project ID. |
@@ -170,7 +171,7 @@ NODE_ENV=production npm start
 | `VITE_GOOGLE_DRIVE_UPLOAD_API_URL` | Client | `https://www.googleapis.com/upload/drive/v3` | Google Drive multipart upload API base URL. |
 | `FIREBASE_IDENTITY_TOOLKIT_URL` | Server | `https://identitytoolkit.googleapis.com/v1` | Firebase Identity Toolkit base URL for server-side ID token verification. |
 
-> **Security Note:** Private AI provider keys (`GEMINI_API_KEY`, `OPENAI_COMPAT_API_KEY`) are read **only on the Express server** and never exposed to client bundles.
+> **Security Note:** Private AI provider keys (`GEMINI_API_KEY`, `OPENAI_COMPAT_API_KEY`) and `SUPABASE_SERVICE_ROLE_KEY` are read **only on the Express server** and never exposed to client bundles.
 
 ---
 
@@ -191,13 +192,16 @@ You can configure either or both providers in `.env` and switch between them at 
 ### Supabase (Accounts & Cloud Project Storage)
 
 1. Create a project in [Supabase](https://supabase.com/).
-2. Open the **SQL Editor** in your Supabase Dashboard and execute the latest [`supabase/schema.sql`](./supabase/schema.sql). Re-run it after app schema updates. This creates `public.projects`, `public.project_files`, `public.user_preferences`, authenticated table grants protected by Row-Level Security (`auth.uid() = owner_id`), and the `get_shared_project` RPC for public view links.
+2. Open the **SQL Editor** in your Supabase Dashboard and execute the latest [`supabase/schema.sql`](./supabase/schema.sql). Re-run it after app schema updates. This creates `public.projects`, `public.project_files`, authenticated table grants protected by Row-Level Security (`auth.uid() = owner_id`), and the `get_shared_project` RPC for public view links.
 3. In **Authentication -> Providers -> Email**, enable email signups/OTP codes as desired.
 4. Enable and configure Google under **Authentication -> Providers**. Supabase Auth is the primary Google login; copy the Supabase callback URL shown there into the Google OAuth client's authorized redirect URIs.
 5. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` and restart the dev server.
 6. Add the deployed app URL under Supabase **Authentication -> URL Configuration -> Redirect URLs**.
+7. For permanent account deletion, set `SUPABASE_SERVICE_ROLE_KEY` as a server-side environment variable in your host (including Vercel), then redeploy. The Vercel API function is exposed under `/api/*`; do not add the service-role key as a `VITE_` variable.
 
-Signed-in project metadata, source files, and the default share-access preference are synchronized to Supabase. Offline mode remains browser-local. Google Drive access tokens stay in memory and are not written to Supabase; passwords and provider secrets are managed by their auth providers, not copied into app tables.
+Signed-in project metadata, source files, each project's share settings, and the default compiler preference are synchronized to Supabase. Share permissions are set per project. Offline mode remains browser-local. Google Drive access tokens stay in memory and are not written to Supabase; passwords and provider secrets are managed by their auth providers, not copied into app tables.
+
+Users can permanently delete a Supabase account from **Settings -> Profile**. The endpoint verifies the current session, removes account-owned share snapshots, then deletes the Supabase Auth user (which cascades its cloud project and file rows). Matching cached cloud projects are removed from the current browser. Offline-only local projects and the separate Firebase/Google Drive identity and files are not deleted.
 
 ### Google Drive Sync
 

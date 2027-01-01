@@ -2,11 +2,16 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { CompileRequestSchema } from './src/shared/types.ts';
 import { getAgentProvidersInfo, runAgentWorkflow } from './server/services/agentService.ts';
 import { runCompilePipeline } from './server/services/compileService.ts';
-import { lookupShareByToken, publishOrUpdateShare } from './server/services/shareService.ts';
+import {
+  deleteSharesForProjects,
+  lookupShareByToken,
+  publishOrUpdateShare,
+} from './server/services/shareService.ts';
 import { queryForwardSyncTex, queryInverseSyncTex } from './server/services/synctexStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -111,13 +116,73 @@ const PublishShareSchema = z.object({
   ),
 });
 
-async function startServer() {
+export async function createApp() {
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'paperbuild-api', timestamp: Date.now() });
+  });
+
+  app.delete('/api/account', rateLimit(3, 60_000), async (req, res) => {
+    const bearer = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+    if (!bearer) {
+      res.status(401).json({ error: 'Sign in again before deleting your account.' });
+      return;
+    }
+
+    const supabaseUrl = process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim();
+    const anonKey = process.env.VITE_SUPABASE_ANON_KEY?.trim();
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    if (!supabaseUrl || !anonKey || !serviceRoleKey || !supabaseUrl.startsWith('https://')) {
+      res.status(503).json({
+        error: 'Account deletion is not configured. Set SUPABASE_SERVICE_ROLE_KEY on the server and redeploy.',
+      });
+      return;
+    }
+
+    try {
+      const authClient = createClient(supabaseUrl, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+      const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+
+      const { data: authData, error: authError } = await authClient.auth.getUser(bearer);
+      if (authError || !authData.user) {
+        res.status(401).json({ error: 'Your session expired. Sign in again before deleting your account.' });
+        return;
+      }
+
+      const { data: projects, error: projectError } = await adminClient
+        .from('projects')
+        .select('id')
+        .eq('owner_id', authData.user.id);
+      if (projectError) {
+        console.error('Could not enumerate account projects for deletion:', projectError.message);
+        res.status(500).json({
+          error: 'Could not list your cloud projects, so account deletion was cancelled. Check the Supabase schema and retry.',
+        });
+        return;
+      }
+
+      const projectIds = (projects ?? []).map((project) => project.id);
+      await deleteSharesForProjects(projectIds);
+
+      const { error: deleteError } = await adminClient.auth.admin.deleteUser(authData.user.id);
+      if (deleteError) {
+        console.error('Supabase account deletion failed:', deleteError.message);
+        res.status(500).json({ error: 'Supabase could not delete the account. Please retry or contact support.' });
+        return;
+      }
+
+      res.json({ deleted: true, projectIds });
+    } catch (error) {
+      console.error('Account deletion failed:', error instanceof Error ? error.message : 'Unknown error');
+      res.status(500).json({ error: 'Account deletion failed before completion. Please retry.' });
+    }
   });
 
   app.get('/api/agent/providers', (_req, res) => {
@@ -266,12 +331,18 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PaperBuild server listening on http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start PaperBuild server:', err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  createApp()
+    .then((app) => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`PaperBuild server listening on http://0.0.0.0:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start PaperBuild server:', err);
+      process.exit(1);
+    });
+}

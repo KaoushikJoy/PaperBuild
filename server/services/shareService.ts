@@ -82,27 +82,59 @@ let writeChain: Promise<void> = Promise.resolve();
 
 async function ensureLoaded(): Promise<void> {
   if (loaded) return;
-  loaded = true;
+  let raw: string;
   try {
-    const raw = await fs.readFile(SHARES_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as StoredShareRecord[];
-    if (Array.isArray(parsed)) {
-      for (const rec of parsed) {
-        if (rec && typeof rec.shareToken === 'string' && typeof rec.projectId === 'string') {
-          byToken.set(rec.shareToken, rec);
-          tokenByProject.set(rec.projectId, rec.shareToken);
-        }
-      }
+    raw = await fs.readFile(SHARES_FILE, 'utf8');
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+      loaded = true;
+      return;
     }
-  } catch {
-    // No persisted shares yet
+    throw error;
   }
+
+  const parsed = JSON.parse(raw) as StoredShareRecord[];
+  if (!Array.isArray(parsed)) {
+    throw new Error('Stored share data is invalid.');
+  }
+  for (const rec of parsed) {
+    if (rec && typeof rec.shareToken === 'string' && typeof rec.projectId === 'string') {
+      byToken.set(rec.shareToken, rec);
+      tokenByProject.set(rec.projectId, rec.shareToken);
+    }
+  }
+  loaded = true;
 }
 
 async function persistShares(): Promise<void> {
   const payload = JSON.stringify(Array.from(byToken.values()));
-  writeChain = writeChain.then(() => fs.writeFile(SHARES_FILE, payload, 'utf8')).catch(() => undefined);
-  await writeChain;
+  const write = writeChain.then(() => fs.writeFile(SHARES_FILE, payload, 'utf8'));
+  writeChain = write.catch(() => undefined);
+  await write;
+}
+
+export async function deleteSharesForProjects(projectIds: string[]): Promise<void> {
+  if (projectIds.length === 0) return;
+  await ensureLoaded();
+
+  const targets = new Set(projectIds);
+  const removed = Array.from(byToken.entries()).filter(([, record]) => targets.has(record.projectId));
+  if (removed.length === 0) return;
+
+  for (const [token, record] of removed) {
+    byToken.delete(token);
+    tokenByProject.delete(record.projectId);
+  }
+
+  try {
+    await persistShares();
+  } catch (error) {
+    for (const [token, record] of removed) {
+      byToken.set(token, record);
+      tokenByProject.set(record.projectId, token);
+    }
+    throw error;
+  }
 }
 
 export async function publishOrUpdateShare(input: PublishShareInput): Promise<PublishShareResult> {

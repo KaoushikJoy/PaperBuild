@@ -301,6 +301,25 @@ class VirtualFileSystem {
     return zip.generateAsync({ type: 'blob' });
   }
 
+  async exportWorkspaceZip(): Promise<Blob> {
+    const zip = new JSZip();
+    const projects = await this.listProjects();
+    for (const project of projects) {
+      const folder = `${project.slug.replace(/[^a-zA-Z0-9._-]/g, '-') || 'project'}__${project.id}`;
+      const entries = await this.listFiles(project.id, false);
+      for (const entry of entries) {
+        if (entry.type === 'dir') continue;
+        const path = `${folder}/${entry.path}`;
+        if (entry.kind === 'binary' && entry.binaryContent) {
+          zip.file(path, entry.binaryContent);
+        } else {
+          zip.file(path, entry.textContent ?? '');
+        }
+      }
+    }
+    return zip.generateAsync({ type: 'blob' });
+  }
+
   async importZip(projectId: string, file: File | ArrayBuffer): Promise<string[]> {
     const zip = await JSZip.loadAsync(file);
     const importedPaths: string[] = [];

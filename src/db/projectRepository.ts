@@ -139,31 +139,6 @@ export async function deleteSupabaseFile(ownerId: string, projectId: string, pat
   if (error) throw error;
 }
 
-export async function fetchSupabaseDefaultShareAccess(ownerId: string): Promise<ShareAccessLevel | null> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('user_preferences')
-    .select('default_share_access')
-    .eq('owner_id', ownerId)
-    .maybeSingle();
-  if (error) throw error;
-  const access = data?.default_share_access;
-  return access === 'authenticated' || access === 'public' ? access : null;
-}
-
-export async function upsertSupabaseDefaultShareAccess(
-  ownerId: string,
-  access: ShareAccessLevel
-): Promise<void> {
-  const client = requireSupabase();
-  const { error } = await client.from('user_preferences').upsert({
-    owner_id: ownerId,
-    default_share_access: access,
-    updated_at: new Date().toISOString(),
-  });
-  if (error) throw error;
-}
-
 async function hydrateProjectFromSupabase(ownerId: string, projectId: string): Promise<void> {
   const client = requireSupabase();
   const { data, error } = await client

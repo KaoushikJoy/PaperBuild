@@ -1,5 +1,6 @@
 import type { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient.ts';
+import type { TexEngine } from '../shared/types.ts';
 
 export type { SupabaseUser };
 
@@ -120,4 +121,53 @@ export async function signInWithGoogleOAuth(): Promise<void> {
 export async function signOutSupabase() {
   if (!supabase) return;
   await supabase.auth.signOut();
+}
+
+export async function signOutSupabaseEverywhere() {
+  const { error } = await requireSupabase().auth.signOut({ scope: 'global' });
+  if (error) throw error;
+}
+
+export async function updateSupabaseDefaultTexEngine(engine: TexEngine) {
+  const { error } = await requireSupabase().auth.updateUser({
+    data: { default_tex_engine: engine },
+  });
+  if (error) throw error;
+}
+
+export async function deleteSupabaseAccount(): Promise<string[]> {
+  const session = await getCurrentSupabaseSession();
+  if (!session?.access_token) {
+    throw new Error('Your session expired. Sign in again before deleting your account.');
+  }
+
+  const response = await fetch('/api/account', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${session.access_token}` },
+  });
+  let result: { deleted?: unknown; projectIds?: unknown; error?: unknown };
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(
+      response.ok
+        ? 'The account deletion endpoint returned an invalid response.'
+        : `Account deletion failed (HTTP ${response.status}).`
+    );
+  }
+  if (!response.ok || result.deleted !== true) {
+    throw new Error(
+      typeof result.error === 'string' ? result.error : 'Account deletion failed. Please retry.'
+    );
+  }
+  if (!isStringArray(result.projectIds)) {
+    throw new Error(
+      'The account was deleted, but the server did not return the project cleanup list. Refresh this browser to finish cleanup.'
+    );
+  }
+  return result.projectIds;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item: unknown) => typeof item === 'string');
 }

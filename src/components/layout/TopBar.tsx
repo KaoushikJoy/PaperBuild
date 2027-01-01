@@ -9,12 +9,12 @@ import {
   Globe,
   Loader2,
   Lock,
-  LogOut,
   PanelLeft,
   PanelRight,
   Play,
   Plus,
   RefreshCw,
+  Settings,
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type { TexEngine } from '../../shared/types.ts';
@@ -28,7 +28,6 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
   const activeProject = useIdeStore((s) => s.activeProject);
   const projects = useIdeStore((s) => s.projects);
   const entries = useIdeStore((s) => s.entries);
-  const user = useIdeStore((s) => s.user);
   const accessToken = useIdeStore((s) => s.accessToken);
   const syncState = useIdeStore((s) => s.syncState);
   const syncMessage = useIdeStore((s) => s.syncMessage);
@@ -40,7 +39,6 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
   const setShowExplorer = useIdeStore((s) => s.setShowExplorer);
   const toggleRightPane = useIdeStore((s) => s.toggleRightPane);
   const goToProjectsPage = useIdeStore((s) => s.goToProjectsPage);
-  const supabaseUser = useIdeStore((s) => s.supabaseUser);
   const renameActiveProject = useIdeStore((s) => s.renameActiveProject);
   const switchProject = useIdeStore((s) => s.switchProject);
   const createProject = useIdeStore((s) => s.createProject);
@@ -51,7 +49,7 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
   const importProjectZip = useIdeStore((s) => s.importProjectZip);
   const syncDriveNow = useIdeStore((s) => s.syncDriveNow);
   const openShareModal = useIdeStore((s) => s.openShareModal);
-  const signOutUser = useIdeStore((s) => s.signOutUser);
+  const setShowSettings = useIdeStore((s) => s.setShowSettings);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -395,16 +393,15 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
           </button>
         )}
 
-        {(user || supabaseUser) && (
-          <button
-            type="button"
-            onClick={() => void signOutUser()}
-            title={`Signed in as ${supabaseUser?.email || user?.email || 'user'} · Sign out`}
-            className="rounded p-1.5 text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA]"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setShowSettings(true)}
+          title="Settings"
+          aria-label="Open settings"
+          className="rounded p-1.5 text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA]"
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </button>
       </div>
     </header>
   );

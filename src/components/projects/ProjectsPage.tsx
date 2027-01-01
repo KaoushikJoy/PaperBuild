@@ -5,7 +5,6 @@ import {
   Database,
   Download,
   FolderArchive,
-  LogOut,
   Plus,
   Search,
   Settings,
@@ -33,8 +32,7 @@ export function ProjectsPage({ onConnectGoogle }: ProjectsPageProps) {
   const deleteProjectById = useIdeStore((s) => s.deleteProjectById);
   const importProjectZip = useIdeStore((s) => s.importProjectZip);
   const openShareModal = useIdeStore((s) => s.openShareModal);
-  const setShowWorkspaceSettings = useIdeStore((s) => s.setShowWorkspaceSettings);
-  const signOutUser = useIdeStore((s) => s.signOutUser);
+  const setShowSettings = useIdeStore((s) => s.setShowSettings);
 
   const [query, setQuery] = useState('');
   const [engineFilter, setEngineFilter] = useState<'all' | TexEngine>('all');
@@ -121,23 +119,13 @@ export function ProjectsPage({ onConnectGoogle }: ProjectsPageProps) {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setShowWorkspaceSettings(true)}
-            title="Workspace & Share Settings"
+            onClick={() => setShowSettings(true)}
+            title="Settings"
             className="flex items-center gap-1.5 rounded-md border border-[#27272A] bg-[#18181B] px-3 py-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:bg-[#27272A] hover:text-[#FAFAFA] whitespace-nowrap"
           >
             <Settings className="h-3.5 w-3.5" />
             <span>Settings</span>
           </button>
-          {(user || supabaseUser) && (
-            <button
-              type="button"
-              onClick={() => void signOutUser()}
-              className="flex items-center gap-1.5 rounded-md border border-[#27272A] bg-[#18181B] px-3 py-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:bg-[#27272A] hover:text-[#FAFAFA] whitespace-nowrap"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
-            </button>
-          )}
         </div>
       </header>
 
