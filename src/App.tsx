@@ -22,11 +22,11 @@ import { ShareModal } from './components/share/ShareModal.tsx';
 import { WorkspaceSettingsModal } from './components/share/WorkspaceSettingsModal.tsx';
 import {
   getCurrentSupabaseSession,
+  signInWithGoogleIdToken,
   subscribeSupabaseAuth,
-  tryLinkGoogleToSupabase,
   type SupabaseUser,
 } from './db/supabaseAuth.ts';
-import { googleSignIn, initAuth } from './drive/authClient.ts';
+import { completeGoogleSignIn, googleSignIn, initAuth } from './drive/authClient.ts';
 import { useIdeStore } from './store/useIdeStore.ts';
 
 function getGoogleSignInErrorMessage(error: unknown): string {
@@ -65,6 +65,7 @@ export default function App() {
   const setSupabaseSignedIn = useIdeStore((s) => s.setSupabaseSignedIn);
   const setPasswordRecoveryMode = useIdeStore((s) => s.setPasswordRecoveryMode);
   const setSignedOut = useIdeStore((s) => s.setSignedOut);
+  const signOutUser = useIdeStore((s) => s.signOutUser);
   const setAuthChecking = useIdeStore((s) => s.setAuthChecking);
   const enterOfflineWorkspace = useIdeStore((s) => s.enterOfflineWorkspace);
   const setAuthNotice = useIdeStore((s) => s.setAuthNotice);
@@ -159,17 +160,19 @@ export default function App() {
 
     try {
       if (result) {
-        let supaUser: SupabaseUser | null = null;
-        if (result.idToken) {
-          const supaSession = await tryLinkGoogleToSupabase(result.idToken);
-          supaUser = supaSession?.user ?? null;
+        if (!result.idToken) {
+          throw new Error('Google did not provide an ID token for Supabase sign-in.');
         }
+        const supaSession = await signInWithGoogleIdToken(result.idToken);
+        const supaUser: SupabaseUser = supaSession.user;
         await setSignedIn(result.user, result.accessToken, supaUser);
       }
     } catch (err) {
       console.error('Workspace initialization failed:', err);
+      await signOutUser();
       setAuthNotice(err instanceof Error ? err.message : 'Failed to initialize workspace.');
     } finally {
+      completeGoogleSignIn();
       setIsLoggingIn(false);
     }
   };

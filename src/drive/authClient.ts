@@ -48,7 +48,7 @@ export function initAuth(
 
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
+      if (cachedAccessToken && !isSigningIn) {
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
         cachedAccessToken = null;
@@ -78,9 +78,14 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string;
       accessToken: cachedAccessToken,
       idToken: credential.idToken ?? undefined,
     };
-  } finally {
+  } catch (error) {
     isSigningIn = false;
+    throw error;
   }
+}
+
+export function completeGoogleSignIn(): void {
+  isSigningIn = false;
 }
 
 export async function getAccessToken(): Promise<string | null> {

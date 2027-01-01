@@ -108,18 +108,17 @@ export async function completePasswordReset(newPassword: string) {
   return data;
 }
 
-export async function tryLinkGoogleToSupabase(idToken: string): Promise<Session | null> {
-  if (!supabase) return null;
-  try {
-    const { data, error } = await supabase.auth.signInWithIdToken({
-      provider: 'google',
-      token: idToken,
-    });
-    if (error) return null;
-    return data.session ?? null;
-  } catch {
-    return null;
+export async function signInWithGoogleIdToken(idToken: string): Promise<Session> {
+  const client = requireSupabase();
+  const { data, error } = await client.auth.signInWithIdToken({
+    provider: 'google',
+    token: idToken,
+  });
+  if (error) throw error;
+  if (!data.session) {
+    throw new Error('Google authentication did not create a Supabase session.');
   }
+  return data.session;
 }
 
 export async function signOutSupabase() {

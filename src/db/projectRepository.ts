@@ -31,6 +31,13 @@ interface DbProjectFileRow {
   updated_at: string;
 }
 
+function requireSupabase() {
+  if (!supabase || !isSupabaseConfigured) {
+    throw new Error('Supabase cloud storage is not configured.');
+  }
+  return supabase;
+}
+
 function rowToProjectMeta(row: DbProjectRow): ProjectMeta {
   return {
     id: row.id,
@@ -50,8 +57,8 @@ function rowToProjectMeta(row: DbProjectRow): ProjectMeta {
 }
 
 async function fetchSupabaseProjects(ownerId: string): Promise<ProjectMeta[]> {
-  if (!supabase || !isSupabaseConfigured) return [];
-  const { data, error } = await supabase
+  const client = requireSupabase();
+  const { data, error } = await client
     .from('projects')
     .select('*')
     .eq('owner_id', ownerId)
@@ -61,8 +68,8 @@ async function fetchSupabaseProjects(ownerId: string): Promise<ProjectMeta[]> {
 }
 
 export async function upsertSupabaseProject(ownerId: string, project: ProjectMeta): Promise<void> {
-  if (!supabase || !isSupabaseConfigured) return;
-  const { error } = await supabase.from('projects').upsert({
+  const client = requireSupabase();
+  const { error } = await client.from('projects').upsert({
     id: project.id,
     owner_id: ownerId,
     name: project.name,
@@ -82,8 +89,8 @@ export async function upsertSupabaseProject(ownerId: string, project: ProjectMet
 }
 
 export async function deleteSupabaseProject(ownerId: string, projectId: string): Promise<void> {
-  if (!supabase || !isSupabaseConfigured) return;
-  const { error } = await supabase.from('projects').delete().eq('id', projectId).eq('owner_id', ownerId);
+  const client = requireSupabase();
+  const { error } = await client.from('projects').delete().eq('id', projectId).eq('owner_id', ownerId);
   if (error) throw error;
 }
 
@@ -96,7 +103,7 @@ export async function upsertSupabaseFile(
   sha256: string,
   size: number
 ): Promise<void> {
-  if (!supabase || !isSupabaseConfigured) return;
+  const client = requireSupabase();
   const serialized =
     kind === 'binary'
       ? uint8ToBase64(content instanceof Uint8Array ? content : new Uint8Array(0))
@@ -104,7 +111,7 @@ export async function upsertSupabaseFile(
         ? content
         : new TextDecoder().decode(content);
 
-  const { error } = await supabase.from('project_files').upsert(
+  const { error } = await client.from('project_files').upsert(
     {
       id: `${projectId}::${path}`,
       project_id: projectId,
@@ -122,8 +129,8 @@ export async function upsertSupabaseFile(
 }
 
 export async function deleteSupabaseFile(ownerId: string, projectId: string, path: string): Promise<void> {
-  if (!supabase || !isSupabaseConfigured) return;
-  const { error } = await supabase
+  const client = requireSupabase();
+  const { error } = await client
     .from('project_files')
     .delete()
     .eq('project_id', projectId)
@@ -132,9 +139,34 @@ export async function deleteSupabaseFile(ownerId: string, projectId: string, pat
   if (error) throw error;
 }
 
+export async function fetchSupabaseDefaultShareAccess(ownerId: string): Promise<ShareAccessLevel | null> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from('user_preferences')
+    .select('default_share_access')
+    .eq('owner_id', ownerId)
+    .maybeSingle();
+  if (error) throw error;
+  const access = data?.default_share_access;
+  return access === 'authenticated' || access === 'public' ? access : null;
+}
+
+export async function upsertSupabaseDefaultShareAccess(
+  ownerId: string,
+  access: ShareAccessLevel
+): Promise<void> {
+  const client = requireSupabase();
+  const { error } = await client.from('user_preferences').upsert({
+    owner_id: ownerId,
+    default_share_access: access,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+}
+
 async function hydrateProjectFromSupabase(ownerId: string, projectId: string): Promise<void> {
-  if (!supabase || !isSupabaseConfigured) return;
-  const { data, error } = await supabase
+  const client = requireSupabase();
+  const { data, error } = await client
     .from('project_files')
     .select('*')
     .eq('project_id', projectId)
@@ -156,7 +188,6 @@ async function hydrateProjectFromSupabase(ownerId: string, projectId: string): P
 }
 
 export async function pushProjectToSupabase(ownerId: string, project: ProjectMeta): Promise<void> {
-  if (!supabase || !isSupabaseConfigured) return;
   await upsertSupabaseProject(ownerId, project);
   const entries = await vfs.listFiles(project.id, false);
   for (const e of entries) {
@@ -174,9 +205,6 @@ export async function pushProjectToSupabase(ownerId: string, project: ProjectMet
 }
 
 export async function syncWorkspaceWithSupabase(ownerId: string): Promise<ProjectMeta[]> {
-  if (!supabase || !isSupabaseConfigured) {
-    return vfs.listProjects();
-  }
   const remoteProjects = await fetchSupabaseProjects(ownerId);
   const localProjects = await vfs.listProjects();
   const localMap = new Map(localProjects.map((p) => [p.id, p]));

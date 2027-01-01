@@ -191,9 +191,12 @@ You can configure either or both providers in `.env` and switch between them at 
 ### Supabase (Accounts & Cloud Project Storage)
 
 1. Create a project in [Supabase](https://supabase.com/).
-2. Open the **SQL Editor** in your Supabase Dashboard and execute [`supabase/schema.sql`](./supabase/schema.sql). This creates `public.projects`, `public.project_files`, strict Row-Level Security (`auth.uid() = owner_id`), and the `get_shared_project` RPC for public view links.
+2. Open the **SQL Editor** in your Supabase Dashboard and execute [`supabase/schema.sql`](./supabase/schema.sql). This creates `public.projects`, `public.project_files`, `public.user_preferences`, strict Row-Level Security (`auth.uid() = owner_id`), and the `get_shared_project` RPC for public view links.
 3. In **Authentication -> Providers -> Email**, enable email signups/OTP codes as desired.
-4. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` and restart the dev server.
+4. Enable and configure Google under **Authentication -> Providers**. Google sign-in in PaperBuild uses Firebase for the Drive OAuth grant and Supabase Auth for the saved account/session.
+5. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` and restart the dev server.
+
+Signed-in project metadata, source files, and the default share-access preference are synchronized to Supabase. Offline mode remains browser-local. Google Drive access tokens stay in memory and are not written to Supabase; passwords and provider secrets are managed by their auth providers, not copied into app tables.
 
 ### Google Drive Sync
 

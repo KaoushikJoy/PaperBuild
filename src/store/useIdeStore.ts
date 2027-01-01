@@ -4,9 +4,11 @@ import { fetchAgentProviders, streamAgentStep } from '../agent/agentClient.ts';
 import {
   deleteSupabaseFile,
   deleteSupabaseProject,
+  fetchSupabaseDefaultShareAccess,
   pushProjectToSupabase,
   syncWorkspaceWithSupabase,
   upsertSupabaseFile,
+  upsertSupabaseDefaultShareAccess,
   upsertSupabaseProject,
 } from '../db/projectRepository.ts';
 import { signOutSupabase, type SupabaseUser } from '../db/supabaseAuth.ts';
@@ -213,7 +215,7 @@ interface IdeState {
   openShareModal: (projectId?: string) => void;
   closeShareModal: () => void;
   setShowWorkspaceSettings: (v: boolean) => void;
-  setDefaultShareAccess: (access: ShareAccessLevel) => void;
+  setDefaultShareAccess: (access: ShareAccessLevel) => Promise<void>;
   updateProjectShareSettings: (
     projectId: string,
     patch: { enabled: boolean; access: ShareAccessLevel; allowDownload: boolean; rotateToken?: boolean }
@@ -356,7 +358,18 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       syncState: s.accessToken ? 'IDLE' : 'OFFLINE',
       syncMessage: s.accessToken ? s.syncMessage : 'Supabase DB connected',
     }));
-    await get().bootstrapWorkspace('projects');
+    try {
+      await get().bootstrapWorkspace('projects');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not load cloud workspace from Supabase.';
+      set({
+        isCheckingAuth: false,
+        needsAuth: true,
+        authNotice: `Supabase cloud storage failed: ${message}`,
+        syncState: 'ERROR',
+        syncMessage: 'Supabase cloud load failed',
+      });
+    }
   },
 
   setPasswordRecoveryMode: () => {
@@ -430,9 +443,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
         await vfs.deleteProject(projectId);
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          await deleteSupabaseProject(supaUser.id, projectId).catch((err) =>
-            console.error('Supabase project delete failed:', err)
-          );
+          await deleteSupabaseProject(supaUser.id, projectId);
         }
         const projects = await vfs.listProjects();
         const counts = { ...get().projectFileCounts };
@@ -449,11 +460,17 @@ export const useIdeStore = create<IdeState>((set, get) => ({
 
   bootstrapWorkspace: async (landingPage = 'projects') => {
     const supaUser = get().supabaseUser;
+    if (supaUser) {
+      const savedAccess = await fetchSupabaseDefaultShareAccess(supaUser.id);
+      const access = savedAccess ?? get().defaultShareAccess;
+      if (!savedAccess) {
+        await upsertSupabaseDefaultShareAccess(supaUser.id, access);
+      }
+      setDefaultShareAccessSetting(access);
+      set({ defaultShareAccess: access });
+    }
     let projects = supaUser
-      ? await syncWorkspaceWithSupabase(supaUser.id).catch((err) => {
-          console.error('Supabase sync failed on bootstrap:', err);
-          return vfs.listProjects();
-        })
+      ? await syncWorkspaceWithSupabase(supaUser.id)
       : await vfs.listProjects();
 
     if (projects.length === 0) {
@@ -474,9 +491,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
       }
       await ensureGitRepo(id);
       if (supaUser) {
-        await pushProjectToSupabase(supaUser.id, starter).catch((err) =>
-          console.error('Failed to push starter project to Supabase:', err)
-        );
+        await pushProjectToSupabase(supaUser.id, starter);
       }
       projects = [starter];
     }
@@ -537,9 +552,7 @@ Begin drafting your manuscript in PaperBuild.
 
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await pushProjectToSupabase(supaUser.id, project).catch((err) =>
-        console.error('Supabase project push failed:', err)
-      );
+      await pushProjectToSupabase(supaUser.id, project);
     }
 
     const projects = await vfs.listProjects();
@@ -587,7 +600,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      void upsertSupabaseProject(supaUser.id, updated).catch(console.error);
+      await upsertSupabaseProject(supaUser.id, updated);
     }
     const projects = await vfs.listProjects();
     set({ activeProject: updated, projects });
@@ -601,7 +614,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      void upsertSupabaseProject(supaUser.id, updated).catch(console.error);
+      await upsertSupabaseProject(supaUser.id, updated);
     }
     set({ activeProject: updated });
     await get().compileProject();
@@ -614,7 +627,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      void upsertSupabaseProject(supaUser.id, updated).catch(console.error);
+      await upsertSupabaseProject(supaUser.id, updated);
     }
     set({ activeProject: updated });
     await get().compileProject();
@@ -653,9 +666,7 @@ Begin drafting your manuscript in PaperBuild.
     const written = await vfs.writeFile(project.id, path, content, 'text');
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      void upsertSupabaseFile(supaUser.id, project.id, path, 'text', content, written.sha256, written.size).catch(
-        console.error
-      );
+      await upsertSupabaseFile(supaUser.id, project.id, path, 'text', content, written.sha256, written.size);
     }
     const entries = await vfs.listFiles(project.id, false);
     set((s) => ({
@@ -680,9 +691,7 @@ Begin drafting your manuscript in PaperBuild.
     const written = await vfs.writeFile(project.id, path, content, kind);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      void upsertSupabaseFile(supaUser.id, project.id, path, kind, content, written.sha256, written.size).catch(
-        console.error
-      );
+      await upsertSupabaseFile(supaUser.id, project.id, path, kind, content, written.sha256, written.size);
     }
     await get().refreshFiles();
     await get().openFile(path);
@@ -706,9 +715,8 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.rename(project.id, oldPath, newPath);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      void deleteSupabaseFile(supaUser.id, project.id, oldPath)
-        .then(() => pushProjectToSupabase(supaUser.id, project))
-        .catch(console.error);
+      await deleteSupabaseFile(supaUser.id, project.id, oldPath);
+      await pushProjectToSupabase(supaUser.id, project);
     }
     set((s) => ({
       openTabs: s.openTabs.map((t) => (t === oldPath ? newPath : t.startsWith(`${oldPath}/`) ? newPath + t.slice(oldPath.length) : t)),
@@ -737,7 +745,7 @@ Begin drafting your manuscript in PaperBuild.
         await vfs.deleteFile(project.id, path);
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          void deleteSupabaseFile(supaUser.id, project.id, path).catch(console.error);
+          await deleteSupabaseFile(supaUser.id, project.id, path);
         }
         set((s) => {
           const nextTabs = s.openTabs.filter((t) => t !== path && !t.startsWith(`${path}/`));
@@ -773,16 +781,14 @@ Begin drafting your manuscript in PaperBuild.
         const written = await vfs.writeFile(project.id, cleanPath, buf, 'binary');
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          void upsertSupabaseFile(supaUser.id, project.id, cleanPath, 'binary', buf, written.sha256, written.size).catch(
-            console.error
-          );
+          await upsertSupabaseFile(supaUser.id, project.id, cleanPath, 'binary', buf, written.sha256, written.size);
         }
       } else {
         const text = await file.text();
         const written = await vfs.writeFile(project.id, cleanPath, text, 'text');
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          void upsertSupabaseFile(
+          await upsertSupabaseFile(
             supaUser.id,
             project.id,
             cleanPath,
@@ -790,7 +796,7 @@ Begin drafting your manuscript in PaperBuild.
             text,
             written.sha256,
             written.size
-          ).catch(console.error);
+          );
         }
       }
     }
@@ -817,7 +823,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.importZip(project.id, file);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      void pushProjectToSupabase(supaUser.id, project).catch(console.error);
+      await pushProjectToSupabase(supaUser.id, project);
     }
     await get().refreshFiles();
     await get().refreshGit();
@@ -947,7 +953,7 @@ Begin drafting your manuscript in PaperBuild.
         await rollbackToCommit(project.id, oid);
         const supaUser = get().supabaseUser;
         if (supaUser) {
-          void pushProjectToSupabase(supaUser.id, project).catch(console.error);
+          await pushProjectToSupabase(supaUser.id, project);
         }
         await get().refreshFiles();
         await get().refreshGit();
@@ -1118,13 +1124,13 @@ Begin drafting your manuscript in PaperBuild.
               if (op.type === 'delete') {
                 await vfs.deleteFile(project.id, op.path);
                 if (supaUser) {
-                  void deleteSupabaseFile(supaUser.id, project.id, op.path).catch(console.error);
+                  await deleteSupabaseFile(supaUser.id, project.id, op.path);
                 }
               } else {
                 const content = op.proposedContent ?? '';
                 const written = await vfs.writeFile(project.id, op.path, content, 'text');
                 if (supaUser) {
-                  void upsertSupabaseFile(
+                  await upsertSupabaseFile(
                     supaUser.id,
                     project.id,
                     op.path,
@@ -1132,7 +1138,7 @@ Begin drafting your manuscript in PaperBuild.
                     content,
                     written.sha256,
                     written.size
-                  ).catch(console.error);
+                  );
                 }
               }
               await get().refreshFiles();
@@ -1236,13 +1242,13 @@ Begin drafting your manuscript in PaperBuild.
     if (op.type === 'delete') {
       await vfs.deleteFile(project.id, op.path);
       if (supaUser) {
-        void deleteSupabaseFile(supaUser.id, project.id, op.path).catch(console.error);
+        await deleteSupabaseFile(supaUser.id, project.id, op.path);
       }
     } else {
       const content = op.proposedContent ?? '';
       const written = await vfs.writeFile(project.id, op.path, content, 'text');
       if (supaUser) {
-        void upsertSupabaseFile(
+        await upsertSupabaseFile(
           supaUser.id,
           project.id,
           op.path,
@@ -1250,7 +1256,7 @@ Begin drafting your manuscript in PaperBuild.
           content,
           written.sha256,
           written.size
-        ).catch(console.error);
+        );
       }
     }
 
@@ -1334,7 +1340,7 @@ Begin drafting your manuscript in PaperBuild.
       const written = await vfs.writeFile(project.id, op.path, nextOriginal, 'text');
       const supaUser = get().supabaseUser;
       if (supaUser) {
-        void upsertSupabaseFile(
+        await upsertSupabaseFile(
           supaUser.id,
           project.id,
           op.path,
@@ -1342,7 +1348,7 @@ Begin drafting your manuscript in PaperBuild.
           nextOriginal,
           written.sha256,
           written.size
-        ).catch(console.error);
+        );
       }
       await get().refreshFiles();
       await get().refreshGit();
@@ -1401,7 +1407,7 @@ Begin drafting your manuscript in PaperBuild.
       await vfs.saveProject(updatedProject);
       const supaUser = get().supabaseUser;
       if (supaUser) {
-        void upsertSupabaseProject(supaUser.id, updatedProject).catch(console.error);
+        await pushProjectToSupabase(supaUser.id, updatedProject);
       }
       if (res.downloaded > 0 || res.conflicts.length > 0) {
         await get().refreshFiles();
@@ -1451,9 +1457,18 @@ Begin drafting your manuscript in PaperBuild.
 
   setShowWorkspaceSettings: (v) => set({ showWorkspaceSettings: v }),
 
-  setDefaultShareAccess: (access) => {
+  setDefaultShareAccess: async (access) => {
     setDefaultShareAccessSetting(access);
     set({ defaultShareAccess: access });
+    const supaUser = get().supabaseUser;
+    if (!supaUser) return;
+    try {
+      await upsertSupabaseDefaultShareAccess(supaUser.id, access);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Supabase preference save failed.';
+      console.error('Supabase preference save failed:', err);
+      set({ syncState: 'ERROR', syncMessage: message });
+    }
   },
 
   updateProjectShareSettings: async (projectId, patch) => {
@@ -1491,9 +1506,7 @@ Begin drafting your manuscript in PaperBuild.
     await vfs.saveProject(updated);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await pushProjectToSupabase(supaUser.id, updated).catch((err) =>
-        console.error('Supabase share update failed:', err)
-      );
+      await pushProjectToSupabase(supaUser.id, updated);
     }
 
     const projects = await vfs.listProjects();
@@ -1530,12 +1543,20 @@ Begin drafting your manuscript in PaperBuild.
           shareManageSecret: serverRes.manageSecret,
         };
         await vfs.saveProject(updated);
+        const supaUser = get().supabaseUser;
+        if (supaUser) {
+          await upsertSupabaseProject(supaUser.id, updated);
+        }
         set((s) => ({
           activeProject: s.activeProject?.id === project.id ? updated : s.activeProject,
         }));
       }
     } catch (err) {
       console.error('Failed to refresh shared project snapshot:', err);
+      set({
+        syncState: 'ERROR',
+        syncMessage: err instanceof Error ? err.message : 'Failed to save shared project data.',
+      });
     }
   },
 
@@ -1563,9 +1584,7 @@ Begin drafting your manuscript in PaperBuild.
     await ensureGitRepo(id);
     const supaUser = get().supabaseUser;
     if (supaUser) {
-      await pushProjectToSupabase(supaUser.id, cloned).catch((err) =>
-        console.error('Supabase cloned project push failed:', err)
-      );
+      await pushProjectToSupabase(supaUser.id, cloned);
     }
 
     const projects = await vfs.listProjects();
