@@ -108,17 +108,13 @@ export async function completePasswordReset(newPassword: string) {
   return data;
 }
 
-export async function signInWithGoogleIdToken(idToken: string): Promise<Session> {
+export async function signInWithGoogleOAuth(): Promise<void> {
   const client = requireSupabase();
-  const { data, error } = await client.auth.signInWithIdToken({
+  const { error } = await client.auth.signInWithOAuth({
     provider: 'google',
-    token: idToken,
+    options: { redirectTo: window.location.href },
   });
   if (error) throw error;
-  if (!data.session) {
-    throw new Error('Google authentication did not create a Supabase session.');
-  }
-  return data.session;
 }
 
 export async function signOutSupabase() {

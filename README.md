@@ -191,20 +191,23 @@ You can configure either or both providers in `.env` and switch between them at 
 ### Supabase (Accounts & Cloud Project Storage)
 
 1. Create a project in [Supabase](https://supabase.com/).
-2. Open the **SQL Editor** in your Supabase Dashboard and execute [`supabase/schema.sql`](./supabase/schema.sql). This creates `public.projects`, `public.project_files`, `public.user_preferences`, strict Row-Level Security (`auth.uid() = owner_id`), and the `get_shared_project` RPC for public view links.
+2. Open the **SQL Editor** in your Supabase Dashboard and execute the latest [`supabase/schema.sql`](./supabase/schema.sql). Re-run it after app schema updates. This creates `public.projects`, `public.project_files`, `public.user_preferences`, authenticated table grants protected by Row-Level Security (`auth.uid() = owner_id`), and the `get_shared_project` RPC for public view links.
 3. In **Authentication -> Providers -> Email**, enable email signups/OTP codes as desired.
-4. Enable and configure Google under **Authentication -> Providers**. Google sign-in in PaperBuild uses Firebase for the Drive OAuth grant and Supabase Auth for the saved account/session.
+4. Enable and configure Google under **Authentication -> Providers**. Supabase Auth is the primary Google login; copy the Supabase callback URL shown there into the Google OAuth client's authorized redirect URIs.
 5. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` and restart the dev server.
+6. Add the deployed app URL under Supabase **Authentication -> URL Configuration -> Redirect URLs**.
 
 Signed-in project metadata, source files, and the default share-access preference are synchronized to Supabase. Offline mode remains browser-local. Google Drive access tokens stay in memory and are not written to Supabase; passwords and provider secrets are managed by their auth providers, not copied into app tables.
 
 ### Google Drive Sync
 
-Google Drive integration uses client-side OAuth via Firebase Auth requesting only the least-privilege `VITE_GOOGLE_DRIVE_SCOPE` (`https://www.googleapis.com/auth/drive.file`):
+Google Drive is a separate, optional connection through Firebase Auth, requesting only the least-privilege `VITE_GOOGLE_DRIVE_SCOPE` (`https://www.googleapis.com/auth/drive.file`). The app's primary Google login is handled by Supabase Auth:
 - Access tokens are cached strictly in memory (never written to `localStorage` or `sessionStorage`).
 - Configure `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID` in `.env`, enable Google Sign-In in Firebase Authentication, and enable the Google Drive API in your Google Cloud Console.
 - For Vercel, set those `VITE_FIREBASE_*` values in the project's Environment Variables for the deployments you use, then redeploy (Vite embeds them at build time).
 - In Firebase Console, add the deployed hostname (without `https://`) under **Authentication -> Settings -> Authorized domains**. Enable the Google provider under **Authentication -> Sign-in method**. Add each production or preview hostname that should support sign-in.
+- In Google Cloud, add Firebase's handler URL (`https://<your-firebase-auth-domain>/__/auth/handler`) to the authorized redirect URIs for Firebase's OAuth client.
+- Firebase and Supabase can use separate Google OAuth clients. The Firebase popup is used only when the user connects Google Drive.
 
 ### Dockerized TeX Live Compilation (Full Package Support)
 

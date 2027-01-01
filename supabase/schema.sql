@@ -81,6 +81,11 @@ create index if not exists idx_project_files_project
 alter table public.projects enable row level security;
 alter table public.project_files enable row level security;
 
+grant usage on schema public to authenticated;
+grant select, insert, update, delete
+  on table public.projects, public.project_files, public.user_preferences
+  to authenticated;
+
 drop policy if exists "Users can view their own projects" on public.projects;
 create policy "Users can view their own projects"
   on public.projects for select

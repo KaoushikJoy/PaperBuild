@@ -22,9 +22,8 @@ import { ShareModal } from './components/share/ShareModal.tsx';
 import { WorkspaceSettingsModal } from './components/share/WorkspaceSettingsModal.tsx';
 import {
   getCurrentSupabaseSession,
-  signInWithGoogleIdToken,
+  signInWithGoogleOAuth,
   subscribeSupabaseAuth,
-  type SupabaseUser,
 } from './db/supabaseAuth.ts';
 import { completeGoogleSignIn, googleSignIn, initAuth } from './drive/authClient.ts';
 import { useIdeStore } from './store/useIdeStore.ts';
@@ -63,9 +62,9 @@ export default function App() {
   const currentPage = useIdeStore((s) => s.currentPage);
   const setSignedIn = useIdeStore((s) => s.setSignedIn);
   const setSupabaseSignedIn = useIdeStore((s) => s.setSupabaseSignedIn);
+  const setDriveSignedIn = useIdeStore((s) => s.setDriveSignedIn);
   const setPasswordRecoveryMode = useIdeStore((s) => s.setPasswordRecoveryMode);
   const setSignedOut = useIdeStore((s) => s.setSignedOut);
-  const signOutUser = useIdeStore((s) => s.signOutUser);
   const setAuthChecking = useIdeStore((s) => s.setAuthChecking);
   const enterOfflineWorkspace = useIdeStore((s) => s.enterOfflineWorkspace);
   const setAuthNotice = useIdeStore((s) => s.setAuthNotice);
@@ -148,29 +147,26 @@ export default function App() {
   const handleGoogleSignIn = async () => {
     setIsLoggingIn(true);
     setAuthNotice(null);
-    let result: Awaited<ReturnType<typeof googleSignIn>> = null;
     try {
-      result = await googleSignIn();
+      await signInWithGoogleOAuth();
     } catch (err) {
-      console.error('Google Sign-In failed:', err);
-      setAuthNotice(getGoogleSignInErrorMessage(err));
+      console.error('Supabase Google Sign-In failed:', err);
+      setAuthNotice(err instanceof Error ? err.message : 'Google Sign-In failed.');
       setIsLoggingIn(false);
-      return;
     }
+  };
 
+  const handleConnectGoogleDrive = async () => {
+    setIsLoggingIn(true);
+    setAuthNotice(null);
     try {
+      const result = await googleSignIn();
       if (result) {
-        if (!result.idToken) {
-          throw new Error('Google did not provide an ID token for Supabase sign-in.');
-        }
-        const supaSession = await signInWithGoogleIdToken(result.idToken);
-        const supaUser: SupabaseUser = supaSession.user;
-        await setSignedIn(result.user, result.accessToken, supaUser);
+        await setDriveSignedIn(result.user, result.accessToken);
       }
     } catch (err) {
-      console.error('Workspace initialization failed:', err);
-      await signOutUser();
-      setAuthNotice(err instanceof Error ? err.message : 'Failed to initialize workspace.');
+      console.error('Google Drive connection failed:', err);
+      setAuthNotice(getGoogleSignInErrorMessage(err));
     } finally {
       completeGoogleSignIn();
       setIsLoggingIn(false);
@@ -226,7 +222,7 @@ export default function App() {
   if (currentPage === 'projects') {
     return (
       <>
-        <ProjectsPage onConnectGoogle={() => void handleGoogleSignIn()} />
+        <ProjectsPage onConnectGoogle={() => void handleConnectGoogleDrive()} />
         <ShareModal />
         <WorkspaceSettingsModal />
         <ConfirmDialog />
@@ -236,7 +232,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090B] text-[#FAFAFA]">
-      <TopBar onConnectGoogle={() => void handleGoogleSignIn()} />
+      <TopBar onConnectGoogle={() => void handleConnectGoogleDrive()} />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left Pane: Explorer (20%) */}

@@ -149,6 +149,7 @@ interface IdeState {
   setAuthChecking: (checking: boolean) => void;
   setAuthView: (view: AuthView) => void;
   setSignedIn: (user: User, token: string, supaUser?: SupabaseUser | null) => Promise<void>;
+  setDriveSignedIn: (user: User, token: string) => Promise<void>;
   setSupabaseSignedIn: (supaUser: SupabaseUser) => Promise<void>;
   setPasswordRecoveryMode: () => void;
   setSignedOut: () => void;
@@ -274,6 +275,32 @@ async function buildCompilePayload(projectId: string): Promise<CompileFilePayloa
   return files;
 }
 
+function getWorkspaceLoadErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error !== 'object' || error === null) {
+    return 'Could not load cloud workspace from Supabase.';
+  }
+
+  const dbError = error as {
+    code?: unknown;
+    message?: unknown;
+    hint?: unknown;
+  };
+  const code = typeof dbError.code === 'string' ? dbError.code : '';
+  const message =
+    typeof dbError.message === 'string' ? dbError.message : 'Could not load cloud workspace from Supabase.';
+  const hint = typeof dbError.hint === 'string' ? dbError.hint : '';
+
+  if (code === 'PGRST204' || code === 'PGRST205' || code === '42703' || code === '42P01') {
+    return `${message} Apply the latest supabase/schema.sql in your Supabase SQL Editor, then reload.`;
+  }
+  if (code === '42501') {
+    return `${message} Check the table grants and Row-Level Security policies in supabase/schema.sql.`;
+  }
+
+  return [message, code ? `(${code})` : '', hint ? `Hint: ${hint}` : ''].filter(Boolean).join(' ');
+}
+
 export const useIdeStore = create<IdeState>((set, get) => ({
   isCheckingAuth: true,
   needsAuth: true,
@@ -348,7 +375,22 @@ export const useIdeStore = create<IdeState>((set, get) => ({
     void get().syncDriveNow();
   },
 
+  setDriveSignedIn: async (user, token) => {
+    set({
+      user,
+      accessToken: token,
+      authNotice: null,
+      syncState: 'IDLE',
+      syncMessage: 'Connected to Google Drive',
+    });
+    await get().syncDriveNow();
+  },
+
   setSupabaseSignedIn: async (supaUser) => {
+    const state = get();
+    if (state.supabaseUser?.id === supaUser.id && !state.needsAuth && !state.isCheckingAuth) {
+      return;
+    }
     set((s) => ({
       isCheckingAuth: false,
       needsAuth: false,
@@ -361,7 +403,7 @@ export const useIdeStore = create<IdeState>((set, get) => ({
     try {
       await get().bootstrapWorkspace('projects');
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Could not load cloud workspace from Supabase.';
+      const message = getWorkspaceLoadErrorMessage(err);
       set({
         isCheckingAuth: false,
         needsAuth: true,
@@ -1426,12 +1468,16 @@ Begin drafting your manuscript in PaperBuild.
     } catch (err) {
       if (err instanceof DriveAuthError) {
         clearAccessToken();
+        const hasSupabaseSession = Boolean(get().supabaseUser);
         set({
+          user: null,
           accessToken: null,
-          needsAuth: true,
+          needsAuth: !hasSupabaseSession,
           syncState: 'ERROR',
           syncMessage: 'Session expired',
-          authNotice: 'Your Google Drive session expired. Please sign in again to resume syncing.',
+          authNotice: hasSupabaseSession
+            ? null
+            : 'Your Google Drive session expired. Please sign in again to resume syncing.',
         });
         return;
       }

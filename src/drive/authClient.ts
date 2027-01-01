@@ -61,7 +61,7 @@ export function initAuth(
   });
 }
 
-export async function googleSignIn(): Promise<{ user: User; accessToken: string; idToken?: string } | null> {
+export async function googleSignIn(): Promise<{ user: User; accessToken: string } | null> {
   if (!auth || !provider) {
     throw new Error('Google Sign-In is not configured. Set VITE_FIREBASE_* variables in .env.');
   }
@@ -76,7 +76,6 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string;
     return {
       user: result.user,
       accessToken: cachedAccessToken,
-      idToken: credential.idToken ?? undefined,
     };
   } catch (error) {
     isSigningIn = false;
