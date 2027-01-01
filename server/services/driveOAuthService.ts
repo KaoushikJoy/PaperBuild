@@ -424,18 +424,55 @@ export async function hasDriveConnection(userId: string): Promise<boolean> {
 
 export async function disconnectDrive(userId: string): Promise<{ revoked: boolean }> {
   const connection = await getConnection(userId);
-  await deleteConnection(userId);
   if (!connection) return { revoked: true };
 
+  const refreshToken = decryptRefreshToken(userId, connection);
+  let response: Response;
   try {
-    const refreshToken = decryptRefreshToken(userId, connection);
-    const response = await fetch(GOOGLE_REVOKE_URL, {
+    response = await fetch(GOOGLE_REVOKE_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token: refreshToken }),
     });
-    return { revoked: response.ok };
   } catch {
-    return { revoked: false };
+    throw new DriveOAuthServiceError(
+      'Could not reach Google to revoke Drive access. The connection is still saved.',
+      502
+    );
   }
+  if (!response.ok) {
+    throw new DriveOAuthServiceError(
+      'Google did not confirm Drive authorization revocation. The connection is still saved.',
+      502
+    );
+  }
+  await deleteConnection(userId);
+  return { revoked: true };
+}
+
+export async function revokeDriveGrantForAccountDeletion(userId: string): Promise<void> {
+  const connection = await getConnection(userId);
+  if (!connection) return;
+
+  const refreshToken = decryptRefreshToken(userId, connection);
+  let response: Response;
+  try {
+    response = await fetch(GOOGLE_REVOKE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: refreshToken }),
+    });
+  } catch {
+    throw new DriveOAuthServiceError(
+      'Could not reach Google to revoke Drive access. Account deletion was cancelled; retry when online.',
+      503
+    );
+  }
+  if (!response.ok) {
+    throw new DriveOAuthServiceError(
+      'Google did not confirm Drive authorization revocation. Account deletion was cancelled.',
+      503
+    );
+  }
+  await deleteConnection(userId);
 }

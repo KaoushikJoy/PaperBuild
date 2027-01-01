@@ -39,12 +39,14 @@ export default function App() {
   const setPasswordRecoveryMode = useIdeStore((s) => s.setPasswordRecoveryMode);
   const setAuthChecking = useIdeStore((s) => s.setAuthChecking);
   const enterOfflineWorkspace = useIdeStore((s) => s.enterOfflineWorkspace);
+  const signOutCurrentDevice = useIdeStore((s) => s.signOutCurrentDevice);
   const setAuthNotice = useIdeStore((s) => s.setAuthNotice);
 
   const showExplorer = useIdeStore((s) => s.showExplorer);
   const rightPane = useIdeStore((s) => s.rightPane);
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const [activeShareToken, setActiveShareToken] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const t = params.get('share')?.trim();
@@ -52,6 +54,15 @@ export default function App() {
   });
 
   useEffect(() => {
+    const compactLayout = window.matchMedia('(max-width: 1279px)');
+    const closeSidePanes = () => {
+      if (compactLayout.matches) {
+        useIdeStore.setState({ showExplorer: false, rightPane: null });
+      }
+    };
+    closeSidePanes();
+    compactLayout.addEventListener('change', closeSidePanes);
+
     let active = true;
 
     async function checkInitialAuth() {
@@ -128,10 +139,24 @@ export default function App() {
 
     return () => {
       active = false;
+      compactLayout.removeEventListener('change', closeSidePanes);
       unsubSupa();
       unsubFirebase();
     };
   }, [setAuthChecking, setPasswordRecoveryMode, setSignedOut, setSupabaseSignedIn, setAuthNotice]);
+
+  const handleSignOutCurrentDevice = async () => {
+    setIsSigningOut(true);
+    setAuthNotice(null);
+    try {
+      await signOutCurrentDevice();
+    } catch (err) {
+      console.error('Current-device sign-out failed:', err);
+      setAuthNotice(err instanceof Error ? err.message : 'Could not sign out this device.');
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setIsLoggingIn(true);
@@ -206,7 +231,11 @@ export default function App() {
   if (currentPage === 'projects') {
     return (
       <>
-        <ProjectsPage onConnectGoogle={() => void handleConnectGoogleDrive()} />
+        <ProjectsPage
+          onConnectGoogle={() => void handleConnectGoogleDrive()}
+          onSignOut={() => void handleSignOutCurrentDevice()}
+          isSigningOut={isSigningOut}
+        />
         <WorkspaceNotice />
         <ShareModal />
         <SettingsModal />
@@ -217,15 +246,27 @@ export default function App() {
 
   return (
     <>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090B] text-[#FAFAFA]">
-      <TopBar onConnectGoogle={() => void handleConnectGoogleDrive()} />
+      <div className="flex h-screen h-[100dvh] w-full flex-col overflow-hidden bg-[#09090B] text-[#FAFAFA]">
+      <TopBar
+        onConnectGoogle={() => void handleConnectGoogleDrive()}
+        onSignOut={() => void handleSignOutCurrentDevice()}
+        isSigningOut={isSigningOut}
+      />
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Left Pane: Explorer (20%) */}
         {showExplorer && (
-          <aside className="w-[240px] shrink-0 border-r border-[#27272A] lg:w-[20%] lg:min-w-[210px] lg:max-w-[290px]">
+          <>
+            <button
+              type="button"
+              onClick={() => useIdeStore.getState().setShowExplorer(false)}
+              aria-label="Close Explorer"
+              className="absolute inset-0 z-10 bg-black/50 xl:hidden"
+            />
+            <aside className="absolute inset-y-0 left-0 z-20 w-[min(85vw,300px)] border-r border-[#27272A] bg-[#09090B] xl:relative xl:z-0 xl:w-[20%] xl:min-w-[210px] xl:max-w-[290px] xl:shrink-0">
             <FileTree />
-          </aside>
+            </aside>
+          </>
         )}
 
         {/* Center Pane: Editor + Floating Liquid Glass AI Bar + LogDrawer */}
@@ -240,13 +281,13 @@ export default function App() {
 
         {/* Right Pane: Mutually exclusive (Preview OR Git, never both) */}
         {rightPane === 'preview' && (
-          <section className="w-[38%] min-w-[300px] shrink-0 border-l border-[#27272A]">
+          <section className="absolute inset-0 z-10 border-l border-[#27272A] bg-[#09090B] xl:relative xl:inset-auto xl:w-[38%] xl:min-w-[300px] xl:shrink-0">
             <PdfViewer />
           </section>
         )}
 
         {rightPane === 'git' && (
-          <aside className="flex w-[320px] shrink-0 flex-col border-l border-[#27272A] bg-[#111113]">
+          <aside className="absolute inset-0 z-10 flex flex-col border-l border-[#27272A] bg-[#111113] xl:relative xl:inset-auto xl:w-[320px] xl:shrink-0">
             <div className="flex h-9 shrink-0 items-center border-b border-[#27272A] px-3 text-xs font-medium text-[#FAFAFA]">
               Git Version Control
             </div>

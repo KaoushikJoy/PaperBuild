@@ -146,12 +146,12 @@ export function SettingsModal() {
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 backdrop-blur-sm sm:p-5"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
       >
-        <div className="flex max-h-[85vh] min-h-[430px] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#27272A] bg-[#111113] text-[#FAFAFA] shadow-2xl sm:flex-row">
+        <div className="flex max-h-[calc(100dvh-1rem)] min-h-0 w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#27272A] bg-[#111113] text-[#FAFAFA] shadow-2xl sm:max-h-[85vh] sm:min-h-[430px] sm:flex-row">
         <aside className="shrink-0 border-b border-[#27272A] p-4 sm:w-48 sm:border-b-0 sm:border-r">
           <div className="flex items-center justify-between sm:mb-5">
             <h2 id="settings-title" className="px-2 text-base font-semibold">
@@ -257,7 +257,7 @@ export function SettingsModal() {
                   label="Phone number"
                   value={supabaseUser?.phone || firebaseUser?.phoneNumber || 'Not provided'}
                 />
-                <div className="flex items-center justify-between gap-4 py-4">
+                <div className="flex flex-col items-start gap-3 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <div>
                     <div className="text-sm">Google Drive</div>
                     <p className="mt-1 text-xs text-[#71717A]">
@@ -278,7 +278,7 @@ export function SettingsModal() {
                     </button>
                   )}
                 </div>
-                <div className="flex items-center justify-between gap-4 py-4">
+                <div className="flex flex-col items-start gap-3 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <div>
                     <div className="text-sm">{supabaseUser ? 'Log out of all devices' : 'Sign out'}</div>
                     <p className="mt-1 text-xs text-[#71717A]">
@@ -299,15 +299,16 @@ export function SettingsModal() {
                 </div>
               </div>
               <p className="mt-4 text-xs leading-relaxed text-[#71717A]">
-                Individual device management is controlled by your authentication provider and is not available here.
+                Use the top-right button to sign out this device only. Log out all devices also signs out other
+                PaperBuild sessions; existing access tokens may remain valid briefly until they expire.
               </p>
               {supabaseUser && (
-                <div className="mt-6 flex items-start justify-between gap-4 border-t border-[#27272A] pt-5">
+                <div className="mt-6 flex flex-col items-start justify-between gap-4 border-t border-[#27272A] pt-5 sm:flex-row">
                   <div>
                     <div className="text-sm font-medium text-[#F87171]">Delete account and data</div>
                     <p className="mt-1 max-w-lg text-xs leading-relaxed text-[#71717A]">
-                      Permanently remove your Supabase account, cloud projects, and share links. Local copies of
-                      cloud projects are also removed from this browser.
+                      Permanently remove your Supabase account, cloud projects, and share links. PaperBuild revokes
+                      its saved Drive access first; deletion stops if Google cannot confirm revocation.
                     </p>
                   </div>
                   <button
@@ -464,7 +465,7 @@ export function SettingsModal() {
       </div>
 
       {deleteAccountOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4" role="presentation">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-2 sm:p-4" role="presentation">
           <div
             role="alertdialog"
             aria-modal="true"
@@ -479,7 +480,8 @@ export function SettingsModal() {
               on this browser are removed too. This cannot be undone.
             </p>
             <p className="mt-2 text-xs leading-relaxed text-[#A1A1AA]">
-              Offline-only projects, your separate Firebase/Google Drive identity, and Drive files are not deleted.
+                PaperBuild must confirm revocation of its saved Google Drive access before deletion can finish. Drive files
+                and offline-only projects are not deleted; a separate Firebase identity is not deleted.
             </p>
             <label className="mt-5 block text-xs text-[#A1A1AA]">
               Type <span className="font-mono font-semibold text-[#FAFAFA]">DELETE</span> to confirm

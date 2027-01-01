@@ -122,6 +122,12 @@ export async function signOutSupabase() {
   await supabase.auth.signOut();
 }
 
+export async function signOutSupabaseThisDevice() {
+  if (!supabase) return;
+  const { error } = await supabase.auth.signOut({ scope: 'local' });
+  if (error) throw error;
+}
+
 export async function signOutSupabaseEverywhere() {
   const { error } = await requireSupabase().auth.signOut({ scope: 'global' });
   if (error) throw error;

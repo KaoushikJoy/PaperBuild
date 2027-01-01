@@ -9,6 +9,7 @@ import {
   Globe,
   Loader2,
   Lock,
+  LogOut,
   PanelLeft,
   PanelRight,
   Play,
@@ -22,9 +23,11 @@ import { useIdeStore } from '../../store/useIdeStore.ts';
 
 interface TopBarProps {
   onConnectGoogle: () => void;
+  onSignOut: () => void;
+  isSigningOut: boolean;
 }
 
-export function TopBar({ onConnectGoogle }: TopBarProps) {
+export function TopBar({ onConnectGoogle, onSignOut, isSigningOut }: TopBarProps) {
   const activeProject = useIdeStore((s) => s.activeProject);
   const projects = useIdeStore((s) => s.projects);
   const entries = useIdeStore((s) => s.entries);
@@ -89,9 +92,9 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
   };
 
   return (
-    <header className="relative z-30 flex h-10 shrink-0 items-center justify-between gap-4 border-b border-[#27272A] bg-[#111113] px-2.5 text-xs">
+    <header className="relative z-30 flex min-h-10 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#27272A] bg-[#111113] px-2.5 py-1 text-xs xl:h-10 xl:flex-nowrap xl:gap-4 xl:py-0">
       {/* Left zone: pane toggles + projects link + project title + Drive sync */}
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="order-1 flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={() => setShowExplorer(!showExplorer)}
@@ -106,23 +109,23 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
         <button
           type="button"
           onClick={() => void goToProjectsPage()}
-          className="font-semibold tracking-tight text-[#FAFAFA] hover:underline whitespace-nowrap shrink-0"
+          className="hidden shrink-0 whitespace-nowrap font-semibold tracking-tight text-[#FAFAFA] hover:underline lg:inline"
           title="View all projects"
         >
           PaperBuild
         </button>
 
-        <span className="text-[#3F3F46]">/</span>
+        <span className="hidden text-[#3F3F46] lg:inline">/</span>
 
         <button
           type="button"
           onClick={() => void goToProjectsPage()}
-          className="rounded px-1.5 py-1 text-xs text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA] whitespace-nowrap shrink-0"
+          className="hidden shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-xs text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA] lg:inline"
         >
           Projects
         </button>
 
-        <span className="text-[#3F3F46]">/</span>
+        <span className="hidden text-[#3F3F46] lg:inline">/</span>
 
         {/* Inline project title + project switcher */}
         <div className="relative flex items-center gap-1 min-w-0">
@@ -142,7 +145,7 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
                 }
                 if (e.key === 'Escape') setEditingTitle(false);
               }}
-              className="h-6 w-48 rounded border border-[#3F3F46] bg-[#09090B] px-2 text-xs font-medium text-[#FAFAFA] outline-none"
+              className="h-6 w-36 rounded border border-[#3F3F46] bg-[#09090B] px-2 text-xs font-medium text-[#FAFAFA] outline-none sm:w-48"
             />
           ) : (
             <button
@@ -156,7 +159,7 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
                 }
               }}
               title="Click to switch projects · Double-click to rename"
-              className="max-w-[200px] truncate rounded px-2 py-1 font-medium text-[#FAFAFA] transition-colors hover:bg-[#18181B]"
+              className="max-w-[120px] truncate rounded px-2 py-1 text-left font-medium text-[#FAFAFA] transition-colors hover:bg-[#18181B] sm:max-w-[200px]"
             >
               {activeProject?.name ?? 'Workspace'}
             </button>
@@ -220,32 +223,34 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
             type="button"
             onClick={() => void syncDriveNow()}
             title={`${syncMessage} — Click to sync now`}
-            className="flex items-center gap-1.5 rounded border border-[#27272A] bg-[#09090B] px-2 py-1 text-[11px] text-[#A1A1AA] transition-colors hover:border-[#3F3F46] hover:text-[#FAFAFA] whitespace-nowrap shrink-0"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[#27272A] bg-[#09090B] px-2 py-1 text-[11px] text-[#A1A1AA] transition-colors hover:border-[#3F3F46] hover:text-[#FAFAFA]"
           >
             {renderSyncIcon()}
-            <span className="hidden xl:inline max-w-[160px] truncate">{syncMessage}</span>
+            <span className="hidden max-w-[160px] truncate xl:inline">{syncMessage}</span>
           </button>
         ) : (
           <button
             type="button"
             onClick={onConnectGoogle}
-            className="flex items-center gap-1.5 rounded border border-[#27272A] bg-[#09090B] px-2 py-1 text-[11px] text-[#A1A1AA] transition-colors hover:border-[#3F3F46] hover:text-[#FAFAFA] whitespace-nowrap shrink-0"
+            title="Connect Google Drive"
+            aria-label="Connect Google Drive"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-[#27272A] bg-[#09090B] px-2 py-1 text-[11px] text-[#A1A1AA] transition-colors hover:border-[#3F3F46] hover:text-[#FAFAFA]"
           >
             <Cloud className="h-3.5 w-3.5" />
-            <span>Connect Drive</span>
+            <span className="hidden xl:inline">Connect Drive</span>
           </button>
         )}
       </div>
 
       {/* Right zone: Engine, Root file, Compile, Export, Inspector & Preview toggles */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="order-3 flex w-full min-w-0 items-center gap-1 overflow-x-auto xl:order-2 xl:w-auto xl:flex-1 xl:justify-end xl:gap-2 xl:overflow-visible">
         {activeProject && (
           <>
             <select
               aria-label="TeX Engine"
               value={activeProject.engine}
               onChange={(e) => void setProjectEngine(e.target.value as TexEngine)}
-              className="h-7 rounded border border-[#27272A] bg-[#09090B] px-2 font-mono text-[11px] text-[#FAFAFA] outline-none"
+              className="h-7 max-w-[100px] rounded border border-[#27272A] bg-[#09090B] px-1.5 font-mono text-[11px] text-[#FAFAFA] outline-none xl:max-w-none xl:px-2"
             >
               <option value="pdflatex">pdflatex</option>
               <option value="xelatex">xelatex</option>
@@ -256,7 +261,7 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
               aria-label="Root TeX File"
               value={activeProject.rootFile}
               onChange={(e) => void setProjectRootFile(e.target.value)}
-              className="hidden md:block h-7 max-w-[140px] rounded border border-[#27272A] bg-[#09090B] px-2 font-mono text-[11px] text-[#FAFAFA] outline-none"
+              className="hidden h-7 max-w-[140px] rounded border border-[#27272A] bg-[#09090B] px-2 font-mono text-[11px] text-[#FAFAFA] outline-none xl:block"
             >
               {texFiles.map((f) => (
                 <option key={f} value={f}>
@@ -271,7 +276,7 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
           type="button"
           onClick={() => void compileProject()}
           disabled={isCompiling}
-          className="flex h-7 items-center gap-1.5 rounded bg-[#FAFAFA] px-3 text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#E4E4E7] disabled:opacity-60 whitespace-nowrap shrink-0"
+          className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded bg-[#FAFAFA] px-2 text-xs font-semibold text-[#09090B] transition-colors hover:bg-[#E4E4E7] disabled:opacity-60 xl:px-3"
           title="Compile manuscript (Ctrl/Cmd+S)"
         >
           {isCompiling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
@@ -286,7 +291,7 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
             className="flex h-7 items-center gap-1.5 rounded border border-[#27272A] bg-[#18181B] px-2.5 text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-[#27272A] whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Export</span>
+            <span className="hidden xl:inline">Export</span>
           </button>
 
           {showExportMenu && (
@@ -343,28 +348,30 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
           type="button"
           onClick={() => toggleRightPane('git')}
           title="Git Version Control"
-          className={`flex h-7 items-center gap-1 rounded px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+          aria-label="Git version control"
+          className={`flex h-7 shrink-0 items-center gap-1 rounded px-2 text-xs font-medium transition-colors whitespace-nowrap ${
             rightPane === 'git'
               ? 'bg-[#18181B] text-[#FAFAFA]'
               : 'text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA]'
           }`}
         >
           <GitBranch className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">Git</span>
+          <span className="hidden xl:inline">Git</span>
         </button>
 
         <button
           type="button"
           onClick={() => toggleRightPane('preview')}
           title="Toggle PDF Preview"
-          className={`flex h-7 items-center gap-1 rounded px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+          aria-label="Toggle PDF preview"
+          className={`flex h-7 shrink-0 items-center gap-1 rounded px-2 text-xs font-medium transition-colors whitespace-nowrap ${
             rightPane === 'preview'
               ? 'bg-[#18181B] text-[#FAFAFA]'
               : 'text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA]'
           }`}
         >
           <PanelRight className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">Preview</span>
+          <span className="hidden xl:inline">Preview</span>
         </button>
 
         {activeProject && (
@@ -378,7 +385,7 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
                   : 'Shared (Public link) · Manage sharing'
                 : 'Share project & public view settings'
             }
-            className={`flex h-7 items-center gap-1.5 rounded border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs font-medium transition-colors ${
               activeProject.shareEnabled
                 ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#FAFAFA] hover:bg-[#22C55E]/20'
                 : 'border-[#27272A] bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A]'
@@ -389,10 +396,12 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
             ) : (
               <Lock className="h-3.5 w-3.5 text-[#A1A1AA]" />
             )}
-            <span>Share</span>
+            <span className="hidden xl:inline">Share</span>
           </button>
         )}
+      </div>
 
+      <div className="order-2 flex shrink-0 items-center gap-1 xl:order-3">
         <button
           type="button"
           onClick={() => setShowSettings(true)}
@@ -401,6 +410,16 @@ export function TopBar({ onConnectGoogle }: TopBarProps) {
           className="rounded p-1.5 text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA]"
         >
           <Settings className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onSignOut}
+          disabled={isSigningOut}
+          title="Sign out from this device"
+          aria-label="Sign out from this device"
+          className="rounded p-1.5 text-[#A1A1AA] transition-colors hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-50"
+        >
+          <LogOut className="h-3.5 w-3.5" />
         </button>
       </div>
     </header>

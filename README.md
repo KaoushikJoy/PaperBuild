@@ -226,7 +226,7 @@ The sender defaults to `PaperBuild <noreply@kaoushikjoy.tech>`. To add or switch
 
 Signed-in project metadata, source files, each project's share settings, and the default compiler preference are synchronized to Supabase. Share permissions are set per project. Offline mode remains browser-local. The Google Drive refresh token is encrypted on the server before storage in a Supabase table unavailable to browser roles. Short-lived Google access tokens remain in memory only and are never stored in browser storage or Supabase.
 
-Users can permanently delete a Supabase account from **Settings -> Profile**. The endpoint verifies the current session, removes account-owned share snapshots, then deletes the Supabase Auth user (which cascades its cloud project, file, and Drive connection rows). Matching cached cloud projects are removed from the current browser. Offline-only local projects and Drive files themselves are not deleted.
+Users can permanently delete a Supabase account from **Settings -> Profile**. Before deleting the user, the endpoint requires Google to confirm revocation of the saved Drive refresh-token grant; if revocation fails, deletion is cancelled so the connection can be retried. The Supabase Auth deletion then cascades its cloud project, file, and Drive connection rows. Matching cached cloud projects are removed from the current browser. Offline-only local projects and Drive files themselves are not deleted.
 
 ### Google Drive Sync
 
@@ -245,7 +245,7 @@ Google Drive is linked to the signed-in Supabase account through a server-side G
    ```
    Generate an encryption key with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"`. Back it up securely; losing it prevents decrypting stored Drive connections. Never prefix these secrets with `VITE_`.
 4. Run the latest `supabase/schema.sql` in the matching Supabase project. Drive refresh tokens are encrypted with AES-256-GCM and stored in tables with RLS enabled and no browser-role grants. The browser only receives short-lived access tokens in memory.
-5. Redeploy after setting Vercel variables. Users must sign in to their PaperBuild account and click **Connect Google Drive** once per Google account. Future sessions/devices refresh access server-side. **Settings -> Profile -> Disconnect** removes the saved connection and asks Google to revoke it. Account deletion also removes the saved Drive grant and attempts Google revocation; if Google does not confirm revocation, PaperBuild tells the user to remove its permission from their Google Account.
+5. Redeploy after setting Vercel variables. Users must sign in to their PaperBuild account and click **Connect Google Drive** once per Google account. Future sessions/devices refresh access server-side. **Settings -> Profile -> Disconnect** removes the saved connection and asks Google to revoke it. Account deletion requires Google to confirm Drive authorization revocation before PaperBuild deletes the account.
 
 Firebase remains separate for Firebase identity and legacy shared-link compatibility; it does not store or refresh Drive OAuth credentials.
 

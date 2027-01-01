@@ -5,6 +5,7 @@ import {
   Database,
   Download,
   FolderArchive,
+  LogOut,
   Plus,
   Search,
   Settings,
@@ -18,9 +19,11 @@ import { vfs } from '../../vfs/vfs.ts';
 
 interface ProjectsPageProps {
   onConnectGoogle: () => void;
+  onSignOut: () => void;
+  isSigningOut: boolean;
 }
 
-export function ProjectsPage({ onConnectGoogle }: ProjectsPageProps) {
+export function ProjectsPage({ onConnectGoogle, onSignOut, isSigningOut }: ProjectsPageProps) {
   const projects = useIdeStore((s) => s.projects);
   const projectFileCounts = useIdeStore((s) => s.projectFileCounts);
   const user = useIdeStore((s) => s.user);
@@ -77,17 +80,17 @@ export function ProjectsPage({ onConnectGoogle }: ProjectsPageProps) {
   const accountEmail = supabaseUser?.email || user?.email;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090B] text-[#FAFAFA]">
+    <div className="flex h-screen h-[100dvh] w-full flex-col overflow-hidden bg-[#09090B] text-[#FAFAFA]">
       {/* Clean 3-zone top bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-[#27272A] bg-[#111113] px-6">
-        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#27272A] bg-[#111113] px-3 py-2 sm:h-14 sm:flex-nowrap sm:px-6 sm:py-0">
+        <div className="order-1 flex shrink-0 items-center gap-2.5 whitespace-nowrap">
           <div className="flex h-7 w-7 items-center justify-center rounded border border-[#27272A] bg-[#18181B]">
             <BookOpen className="h-3.5 w-3.5 text-[#FAFAFA]" />
           </div>
           <span className="text-base font-semibold tracking-tight text-[#FAFAFA]">PaperBuild</span>
         </div>
 
-        <div className="flex items-center gap-4 text-xs text-[#A1A1AA] min-w-0">
+        <div className="order-3 flex w-full min-w-0 items-center justify-between gap-3 text-xs text-[#A1A1AA] sm:order-none sm:w-auto sm:flex-1 sm:justify-end sm:gap-4">
           {supabaseUser && (
             <span className="flex items-center gap-1.5 whitespace-nowrap">
               <Database className="h-3.5 w-3.5 text-[#22C55E]" />
@@ -110,27 +113,39 @@ export function ProjectsPage({ onConnectGoogle }: ProjectsPageProps) {
             </button>
           )}
           {accountEmail && (
-            <span className="hidden sm:inline truncate max-w-[200px] font-mono text-[11px] text-[#71717A]">
+            <span className="hidden max-w-[200px] truncate font-mono text-[11px] text-[#71717A] lg:inline">
               {accountEmail}
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="order-2 flex shrink-0 items-center gap-1.5 sm:order-none sm:gap-2">
           <button
             type="button"
             onClick={() => setShowSettings(true)}
             title="Settings"
-            className="flex items-center gap-1.5 rounded-md border border-[#27272A] bg-[#18181B] px-3 py-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:bg-[#27272A] hover:text-[#FAFAFA] whitespace-nowrap"
+            aria-label="Open settings"
+            className="flex items-center gap-1.5 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:bg-[#27272A] hover:text-[#FAFAFA] sm:px-3"
           >
             <Settings className="h-3.5 w-3.5" />
-            <span>Settings</span>
+            <span className="hidden sm:inline">Settings</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSignOut}
+            disabled={isSigningOut}
+            title="Sign out from this device"
+            aria-label="Sign out from this device"
+            className="flex items-center gap-1.5 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:bg-[#27272A] hover:text-[#FAFAFA] disabled:opacity-50 sm:px-3"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{isSigningOut ? 'Signing out…' : 'Sign out'}</span>
           </button>
         </div>
       </header>
 
       {/* Main content container */}
-      <main className="flex-1 overflow-y-auto px-6 py-8">
+      <main className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
         <div className="mx-auto max-w-5xl">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div>
@@ -213,7 +228,8 @@ export function ProjectsPage({ onConnectGoogle }: ProjectsPageProps) {
               />
             </div>
 
-            <div className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#111113] p-1">
+            <div className="max-w-full overflow-x-auto rounded-md border border-[#27272A] bg-[#111113] p-1">
+              <div className="flex w-max items-center gap-1">
               {(['all', 'pdflatex', 'xelatex', 'lualatex'] as const).map((eng) => (
                 <button
                   key={eng}
@@ -228,6 +244,7 @@ export function ProjectsPage({ onConnectGoogle }: ProjectsPageProps) {
                   {eng === 'all' ? 'All Engines' : eng}
                 </button>
               ))}
+              </div>
             </div>
           </div>
 

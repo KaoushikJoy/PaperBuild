@@ -23,6 +23,7 @@ import {
   getDriveAccessToken,
   getDriveOAuthReturnUrl,
   hasDriveConnection,
+  revokeDriveGrantForAccountDeletion,
   startDriveOAuth,
   verifySupabaseBearer,
 } from './server/services/driveOAuthService.ts';
@@ -380,16 +381,18 @@ export async function createApp() {
       }
 
       const projectIds = (projects ?? []).map((project) => project.id);
-      let driveRevoked = true;
       try {
-        driveRevoked = (await disconnectDrive(authData.user.id)).revoked;
+        await revokeDriveGrantForAccountDeletion(authData.user.id);
       } catch (error) {
         console.error(
-          'Could not remove the Google Drive grant before account deletion:',
+          'Could not revoke the Google Drive grant before account deletion:',
           error instanceof Error ? error.message : 'Unknown error'
         );
         res.status(503).json({
-          error: 'Could not safely remove the saved Google Drive connection. Account deletion was cancelled; retry.',
+          error:
+            error instanceof DriveOAuthServiceError
+              ? error.message
+              : 'Could not confirm Google Drive revocation. Account deletion was cancelled; retry.',
         });
         return;
       }
@@ -403,7 +406,7 @@ export async function createApp() {
       }
 
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ deleted: true, projectIds, driveRevoked });
+      res.json({ deleted: true, projectIds, driveRevoked: true });
     } catch (error) {
       console.error('Account deletion failed:', error instanceof Error ? error.message : 'Unknown error');
       res.status(500).json({ error: 'Account deletion failed before completion. Please retry.' });

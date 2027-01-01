@@ -11,6 +11,7 @@ import {
 } from '../db/projectRepository.ts';
 import {
   signOutSupabase,
+  signOutSupabaseThisDevice,
   signOutSupabaseEverywhere,
   deleteSupabaseAccount,
   updateSupabaseDefaultTexEngine,
@@ -160,6 +161,7 @@ interface IdeState {
   setPasswordRecoveryMode: () => void;
   setSignedOut: () => void;
   enterOfflineWorkspace: () => Promise<void>;
+  signOutCurrentDevice: () => Promise<void>;
   signOutUser: () => Promise<void>;
   signOutEverywhere: () => Promise<void>;
   deleteAccount: () => Promise<void>;
@@ -377,8 +379,8 @@ export const useIdeStore = create<IdeState>((set, get) => ({
   syncMessage: 'Local workspace',
   driveFolderUrl: null,
 
-  showExplorer: true,
-  rightPane: 'preview',
+  showExplorer: typeof window === 'undefined' || window.innerWidth >= 1280,
+  rightPane: typeof window === 'undefined' || window.innerWidth >= 1280 ? 'preview' : null,
 
   setAuthChecking: (checking) => set({ isCheckingAuth: checking }),
 
@@ -497,6 +499,16 @@ export const useIdeStore = create<IdeState>((set, get) => ({
     await Promise.allSettled([logout(), signOutSupabase()]);
     clearAccessToken();
     get().setSignedOut();
+  },
+
+  signOutCurrentDevice: async () => {
+    await signOutSupabaseThisDevice();
+    try {
+      await logout();
+    } finally {
+      clearAccessToken();
+      get().setSignedOut();
+    }
   },
 
   signOutEverywhere: async () => {
