@@ -4,7 +4,14 @@
  */
 
 import { Loader2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { FloatingAgentBar } from './components/agent/FloatingAgentBar.tsx';
 import { AuthConnectScreen } from './components/auth/AuthConnectScreen.tsx';
 import { ConfirmDialog } from './components/common/ConfirmDialog.tsx';
@@ -47,6 +54,18 @@ export default function App() {
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [isWideLayout, setIsWideLayout] = useState(() => window.innerWidth >= 1280);
+  const [explorerWidth, setExplorerWidth] = useState(240);
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)));
+  const resizingPane = useRef<{ pane: 'explorer' | 'right'; startX: number; startWidth: number } | null>(null);
+  const getExplorerMaxWidth = useCallback(
+    () => Math.max(180, Math.min(480, window.innerWidth - (rightPane ? rightPanelWidth : 0) - 320 - (rightPane ? 8 : 4))),
+    [rightPane, rightPanelWidth]
+  );
+  const getRightPanelMaxWidth = useCallback(
+    () => Math.max(320, window.innerWidth - (showExplorer ? explorerWidth : 0) - 320 - (showExplorer ? 8 : 4)),
+    [showExplorer, explorerWidth]
+  );
   const [activeShareToken, setActiveShareToken] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const t = params.get('share')?.trim();
@@ -54,14 +73,27 @@ export default function App() {
   });
 
   useEffect(() => {
+    const clampPaneWidths = () => {
+      if (window.innerWidth < 1280) return;
+      setExplorerWidth((width) => Math.min(width, getExplorerMaxWidth()));
+      setRightPanelWidth((width) => Math.min(width, getRightPanelMaxWidth()));
+    };
+
+    clampPaneWidths();
+    window.addEventListener('resize', clampPaneWidths);
+    return () => window.removeEventListener('resize', clampPaneWidths);
+  }, [getExplorerMaxWidth, getRightPanelMaxWidth]);
+
+  useEffect(() => {
     const compactLayout = window.matchMedia('(max-width: 1279px)');
-    const closeSidePanes = () => {
+    const updateLayout = () => {
+      setIsWideLayout(!compactLayout.matches);
       if (compactLayout.matches) {
         useIdeStore.setState({ showExplorer: false, rightPane: null });
       }
     };
-    closeSidePanes();
-    compactLayout.addEventListener('change', closeSidePanes);
+    updateLayout();
+    compactLayout.addEventListener('change', updateLayout);
 
     let active = true;
 
@@ -139,11 +171,52 @@ export default function App() {
 
     return () => {
       active = false;
-      compactLayout.removeEventListener('change', closeSidePanes);
+      compactLayout.removeEventListener('change', updateLayout);
       unsubSupa();
       unsubFirebase();
     };
   }, [setAuthChecking, setPasswordRecoveryMode, setSignedOut, setSupabaseSignedIn, setAuthNotice]);
+
+  const startPaneResize = (
+    pane: 'explorer' | 'right',
+    event: ReactPointerEvent<HTMLDivElement>
+  ) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    resizingPane.current = {
+      pane,
+      startX: event.clientX,
+      startWidth: pane === 'explorer' ? explorerWidth : rightPanelWidth,
+    };
+  };
+
+  const movePaneResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const activeResize = resizingPane.current;
+    if (!activeResize) return;
+
+    const delta = event.clientX - activeResize.startX;
+    if (activeResize.pane === 'explorer') {
+      setExplorerWidth(Math.min(getExplorerMaxWidth(), Math.max(180, activeResize.startWidth + delta)));
+      return;
+    }
+
+    setRightPanelWidth(Math.min(getRightPanelMaxWidth(), Math.max(320, activeResize.startWidth - delta)));
+  };
+
+  const endPaneResize = () => {
+    resizingPane.current = null;
+  };
+
+  const adjustPaneWidth = (pane: 'explorer' | 'right', event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const direction = pane === 'explorer' ? (event.key === 'ArrowRight' ? 1 : -1) : event.key === 'ArrowLeft' ? 1 : -1;
+    if (pane === 'explorer') {
+      setExplorerWidth((width) => Math.min(getExplorerMaxWidth(), Math.max(180, width + direction * 16)));
+    } else {
+      setRightPanelWidth((width) => Math.min(getRightPanelMaxWidth(), Math.max(320, width + direction * 16)));
+    }
+  };
 
   const handleSignOutCurrentDevice = async () => {
     setIsSigningOut(true);
@@ -263,9 +336,29 @@ export default function App() {
               aria-label="Close Explorer"
               className="absolute inset-0 z-10 bg-black/50 xl:hidden"
             />
-            <aside className="absolute inset-y-0 left-0 z-20 w-[min(85vw,300px)] border-r border-[#27272A] bg-[#09090B] xl:relative xl:z-0 xl:w-[20%] xl:min-w-[210px] xl:max-w-[290px] xl:shrink-0">
-            <FileTree />
+            <aside
+              style={isWideLayout ? { width: explorerWidth } : undefined}
+              className="absolute inset-y-0 left-0 z-20 w-[min(85vw,300px)] border-r border-[#27272A] bg-[#09090B] xl:relative xl:z-0 xl:min-w-0 xl:max-w-none xl:shrink-0"
+            >
+              <FileTree />
             </aside>
+            <div
+              role="separator"
+              aria-label="Resize Explorer"
+              aria-orientation="vertical"
+              aria-valuemin={180}
+              aria-valuemax={getExplorerMaxWidth()}
+              aria-valuenow={explorerWidth}
+              tabIndex={0}
+              onPointerDown={(event) => startPaneResize('explorer', event)}
+              onPointerMove={movePaneResize}
+              onPointerUp={endPaneResize}
+              onPointerCancel={endPaneResize}
+              onKeyDown={(event) => adjustPaneWidth('explorer', event)}
+              className="group relative z-20 hidden w-1 shrink-0 cursor-col-resize touch-none bg-[#27272A] transition-colors hover:bg-[#52525B] focus-visible:bg-[#A1A1AA] focus-visible:outline-none xl:block"
+            >
+              <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[#52525B] opacity-0 group-hover:opacity-100" />
+            </div>
           </>
         )}
 
@@ -279,15 +372,41 @@ export default function App() {
           <LogDrawer />
         </main>
 
+          {rightPane && (
+            <div
+              role="separator"
+              aria-label={`Resize ${rightPane === 'preview' ? 'PDF preview' : 'Git panel'}`}
+              aria-orientation="vertical"
+              aria-valuemin={320}
+              aria-valuemax={getRightPanelMaxWidth()}
+              aria-valuenow={rightPanelWidth}
+              tabIndex={0}
+              onPointerDown={(event) => startPaneResize('right', event)}
+              onPointerMove={movePaneResize}
+              onPointerUp={endPaneResize}
+              onPointerCancel={endPaneResize}
+              onKeyDown={(event) => adjustPaneWidth('right', event)}
+              className="group relative z-20 hidden w-1 shrink-0 cursor-col-resize touch-none bg-[#27272A] transition-colors hover:bg-[#52525B] focus-visible:bg-[#A1A1AA] focus-visible:outline-none xl:block"
+            >
+              <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[#52525B] opacity-0 group-hover:opacity-100" />
+            </div>
+          )}
+
         {/* Right Pane: Mutually exclusive (Preview OR Git, never both) */}
         {rightPane === 'preview' && (
-          <section className="absolute inset-0 z-10 border-l border-[#27272A] bg-[#09090B] xl:relative xl:inset-auto xl:w-[38%] xl:min-w-[300px] xl:shrink-0">
+            <section
+              style={isWideLayout ? { width: rightPanelWidth } : undefined}
+              className="absolute inset-0 z-10 border-l border-[#27272A] bg-[#09090B] xl:relative xl:inset-auto xl:min-w-[300px] xl:shrink-0"
+            >
             <PdfViewer />
           </section>
         )}
 
         {rightPane === 'git' && (
-          <aside className="absolute inset-0 z-10 flex flex-col border-l border-[#27272A] bg-[#111113] xl:relative xl:inset-auto xl:w-[320px] xl:shrink-0">
+          <aside
+            style={isWideLayout ? { width: rightPanelWidth } : undefined}
+            className="absolute inset-0 z-10 flex flex-col border-l border-[#27272A] bg-[#111113] xl:relative xl:inset-auto xl:min-w-[300px] xl:shrink-0"
+          >
             <div className="flex h-9 shrink-0 items-center border-b border-[#27272A] px-3 text-xs font-medium text-[#FAFAFA]">
               Git Version Control
             </div>
