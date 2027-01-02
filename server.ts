@@ -32,7 +32,7 @@ import { queryForwardSyncTex, queryInverseSyncTex } from './server/services/sync
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 // Simple sliding-window rate limiter per IP
 const rateBuckets = new Map<string, number[]>();
@@ -417,15 +417,32 @@ export async function createApp() {
     res.json({ providers: getAgentProvidersInfo() });
   });
 
-  // Compile TeX project
+  // Compile TeX project. On the Railway compile worker this endpoint is
+  // locked down with PAPERBUILD_COMPILE_SECRET so it is not open to the
+  // public (when the secret is unset, e.g. local dev, no check applies).
   app.post('/api/compile', rateLimit(40, 60_000), async (req, res) => {
+    const compileSecret = process.env.PAPERBUILD_COMPILE_SECRET?.trim();
+    // Enforce only on the worker instance (secret set, no remote URL of its
+    // own). On Vercel both are set and browser calls must pass through to
+    // the forwarding path below without a bearer token.
+    const isCompileWorker = Boolean(compileSecret && !process.env.PAPERBUILD_REMOTE_COMPILE_URL?.trim());
+    if (isCompileWorker && compileSecret) {
+      const authHeader = req.headers.authorization;
+      const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (bearer !== compileSecret) {
+        res.status(401).json({ error: 'Unauthorized compile request' });
+        return;
+      }
+    }
     const parsed = CompileRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid compile payload', issues: parsed.error.issues });
       return;
     }
     try {
-      const result = await runCompilePipeline(parsed.data.files, parsed.data.rootFile, parsed.data.engine);
+      const result = await runCompilePipeline(parsed.data.files, parsed.data.rootFile, parsed.data.engine, {
+        skipRemote: req.headers['x-paperbuild-remote-compile'] === '1',
+      });
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Compilation failed';

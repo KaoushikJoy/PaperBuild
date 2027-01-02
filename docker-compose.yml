@@ -1,10 +1,33 @@
+# PaperBuild on a single VM (e.g. Oracle Cloud Always Free).
+# Usage on the VM:
+#   1. Put your env vars (same ones as Vercel) in ./.env  — runtime secrets
+#      come from env_file; VITE_* values are also passed as build args.
+#   2. docker compose up -d --build
+#   3. App is served on http://<vm-ip>:3000 — put Caddy / a Cloudflare
+#      Tunnel in front for HTTPS + a domain.
 services:
-  paperbuild:
-    build: .
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
+        VITE_GOOGLE_DRIVE_API_URL: ${VITE_GOOGLE_DRIVE_API_URL}
+        VITE_GOOGLE_DRIVE_UPLOAD_API_URL: ${VITE_GOOGLE_DRIVE_UPLOAD_API_URL}
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID}
+        VITE_FIREBASE_STORAGE_BUCKET: ${VITE_FIREBASE_STORAGE_BUCKET}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID}
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # Cap Node heap so pdflatex/biber keep headroom in a 512 MB container
+      NODE_OPTIONS: --max-old-space-size=192
     ports:
       - "3000:3000"
-    environment:
-      - NODE_ENV=production
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - PAPERBUILD_TEX_DOCKER=false
     restart: unless-stopped

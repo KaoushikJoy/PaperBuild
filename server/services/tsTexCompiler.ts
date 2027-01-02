@@ -292,6 +292,66 @@ function extractBraceArg(text: string, cmd: string): string | null {
   return null;
 }
 
+/**
+ * Commands that produce no visible text by themselves (spacing, page-style,
+ * font-size switches, counters, TOC hooks...). In the fallback renderer,
+ * leading occurrences of these are consumed (with their arguments) instead
+ * of being dumped into the PDF as literal text like "vspace3cm".
+ */
+const NO_OUTPUT_COMMANDS = new Set([
+  'vspace', 'hspace', 'vfill', 'hfill', 'smallskip', 'medskip', 'bigskip',
+  'newpage', 'clearpage', 'cleardoublepage', 'enlargethispage', 'par', 'newline', 'linebreak',
+  'thispagestyle', 'pagestyle', 'pagenumbering', 'frontmatter', 'mainmatter', 'backmatter', 'appendix',
+  'tableofcontents', 'listoffigures', 'listoftables',
+  'centering', 'raggedright', 'raggedleft',
+  'small', 'footnotesize', 'scriptsize', 'tiny', 'large', 'Large', 'LARGE', 'huge', 'Huge',
+  'normalsize', 'bfseries', 'itshape', 'rmfamily', 'sffamily', 'ttfamily', 'selectfont', 'fontsize',
+  'noindent', 'setlength', 'addtolength', 'setcounter', 'addtocounter', 'stepcounter', 'refstepcounter',
+  'addcontentsline', 'addtocontents', 'nocite', 'nolinkurl',
+  'usepackage', 'RequirePackage', 'documentclass', 'geometry', 'hypersetup', 'definecolor', 'colorlet',
+  'graphicspath', 'bibliographystyle', 'includeonly', 'numberwithin',
+]);
+
+function stripLeadingNoOutputCommands(line: string): string {
+  let s = line.trim();
+  for (;;) {
+    s = s.trim();
+    if (s.startsWith('{\\')) {
+      s = s.slice(1);
+      continue;
+    }
+    const m = /^\\([a-zA-Z@]+)\*?/.exec(s);
+    if (!m || !NO_OUTPUT_COMMANDS.has(m[1])) break;
+    s = s.slice(m[0].length);
+    // Consume any [...] / {...} arguments of the command.
+    for (;;) {
+      const t = s.trimStart();
+      if (t.startsWith('[')) {
+        const end = t.indexOf(']');
+        s = end === -1 ? t.slice(1) : t.slice(end + 1);
+        continue;
+      }
+      if (t.startsWith('{')) {
+        let depth = 0;
+        let i = 0;
+        for (; i < t.length; i++) {
+          if (t[i] === '{') depth++;
+          else if (t[i] === '}') {
+            depth--;
+            if (depth === 0) { i++; break; }
+          }
+        }
+        s = t.slice(i);
+        continue;
+      }
+      s = t;
+      break;
+    }
+  }
+  if (s.endsWith('}')) s = s.slice(0, -1).trim();
+  return s;
+}
+
 export async function compileWithBuiltinLatex(
   files: CompileFilePayload[],
   rootFile: string,
@@ -1139,6 +1199,28 @@ export async function compileWithBuiltinLatex(
         drawPageNumber(currentPage, pageIndex + 1);
         cursorY = PAGE_H - MARGIN_TOP;
       }
+      continue;
+    }
+
+    // Macro definitions produce no output; skip the whole line instead of
+    // typesetting "\newcommand*{\wildcard}[2][6cm]{...}" as prose.
+    if (/^\\(newcommand|renewcommand|providecommand|DeclareRobustCommand|DeclareMathOperator|def|let|newenvironment|renewenvironment)\b/.test(raw)) {
+      continue;
+    }
+
+    // Unhandled environments (titlepage, center, Declaration, ...): the
+    // begin/end line itself shows nothing; its content lines render below.
+    if (/^\\(begin|end)\{[a-zA-Z0-9*]+\}$/.test(raw)) {
+      continue;
+    }
+
+    // Lines made only of spacing/formatting commands (\vspace*{3cm},
+    // \thispagestyle{empty}, {\fontsize{16pt}{22pt}\selectfont ...}, ...)
+    // render their remaining text, or nothing if nothing remains.
+    const stripped = stripLeadingNoOutputCommands(raw);
+    if (stripped !== raw) {
+      if (!stripped) continue;
+      paragraphBuf.push({ text: stripped, file: sl.file, line: sl.line });
       continue;
     }
 
